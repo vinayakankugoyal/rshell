@@ -2,8 +2,6 @@ use std::{collections::HashSet, env, fs::{self, Metadata, metadata}, os::unix::f
 #[allow(unused_imports)]
 use std::io::{self, Write};
 
-use anyhow::Error;
-
 fn main() {
     // TODO: Uncomment the code below to pass the first stage
 
@@ -67,8 +65,6 @@ fn search_path(executable: &str) -> Option<PathBuf> {
 
             return Some(dir)
 
-        } else {
-            return  None;
         }
     }
     return None
