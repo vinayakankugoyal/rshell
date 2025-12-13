@@ -32,7 +32,7 @@ fn main() {
                     if builtins.contains(item) {
                         println!("{} is a shell builtin", item)
                     } else {
-                        println!("{}: command not found", item)
+                        println!("{}: not found", item)
                     }
                 }
             },
