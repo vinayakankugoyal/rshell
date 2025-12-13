@@ -11,9 +11,20 @@ fn main() {
         let mut command = String::new();
         io::stdin().read_line(&mut command).unwrap();
 
-        match command.trim() {
+        let trimmed_command = command.trim();
+
+        let parts: Vec<&str> = trimmed_command.split(" ").collect();
+
+        if parts.len() == 0 {
+            continue;
+        }
+
+        match parts[0] {
             "exit" => return,
-            _ => println!("{}: command not found", command.trim()),
+
+            "echo" => println!("{}", parts[1..].join(" ")),
+
+            _ => println!("{}: command not found", parts[0])
         }
     }
 }
