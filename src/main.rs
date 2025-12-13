@@ -66,8 +66,33 @@ fn main() -> io::Result<()> {
             },
 
             "history" => {
-                for (i, h) in history.iter().enumerate() {
-                    println!("{} {}", i, h)
+                match parts.len() {
+                    1 => {
+                        for (i, h) in history.iter().enumerate() {
+                            println!("{} {}", i, h)
+                        }   
+                    },
+                    2 => {
+                        match parts[1].parse::<usize>() {
+                            Ok(val) => {
+                                if val > history.len() {
+                                    for (i, h) in history.iter().enumerate() {
+                                        println!("{} {}", i, h)
+                                    }
+                                } else {
+                                    let start_idx = history.len() - val;
+                                    for i in start_idx..history.len() {
+                                        println!("{} {}", i, history[i])
+                                    }
+                                }
+                            }
+                            ,
+                            Err(_) => {
+                                println!("incorrect usage of history")
+                            }
+                        }
+                    },
+                    _ => {},
                 }
             },
 
