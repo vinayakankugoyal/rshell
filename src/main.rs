@@ -44,12 +44,16 @@ fn main() -> io::Result<()> {
             _ => {
                 match search_path(parts[0]) {
                     None => println!("{}: command not found", parts[0]),
-                    Some(path) => {
+                    Some(_) => {
 
-                        let mut cmd = Command::new(path);
+                        let mut cmd = Command::new(parts[0]);
 
                         for param in parts[1..].iter() {
                             cmd.arg(param);
+                        }
+
+                        if let Some(path) = env::var_os("PATH") {
+                            cmd.env("PATH", path);
                         }
 
                         let op = cmd.output()?;
