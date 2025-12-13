@@ -1,8 +1,8 @@
-use std::{collections::HashSet, env, fs::{self, Metadata, metadata}, os::unix::fs::PermissionsExt, path::PathBuf};
+use std::{collections::HashSet, env, fs::{self, Metadata, metadata}, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
 #[allow(unused_imports)]
 use std::io::{self, Write};
 
-fn main() {
+fn main() -> io::Result<()> {
     // TODO: Uncomment the code below to pass the first stage
 
     let builtins = HashSet::from(["echo", "exit", "type"]);
@@ -23,7 +23,7 @@ fn main() {
         }
 
         match parts[0] {
-            "exit" => return,
+            "exit" => return Ok(()),
 
             "echo" => println!("{}", parts[1..].join(" ")),
 
@@ -41,7 +41,24 @@ fn main() {
                 }
             },
 
-            _ => println!("{}: command not found", parts[0])
+            _ => {
+                match search_path(parts[0]) {
+                    None => println!("{}: command not found", parts[0]),
+                    Some(path) => {
+
+                        let mut cmd = Command::new(path);
+
+                        for param in parts[1..].iter() {
+                            cmd.arg(param);
+                        }
+
+                        let op = cmd.output()?;
+
+                        io::stdout().write_all(&op.stdout)?;
+                        io::stderr().write_all(&op.stderr)?;
+                    },
+                }
+            },
         }
     }
 }
