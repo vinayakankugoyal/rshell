@@ -26,7 +26,7 @@ fn main() -> io::Result<()> {
             "type" => {
                 for item in parts[1..].iter() {
                     match *item {
-                        "echo" | "exit" | "type" | "pwd" | "cd" => println!("{} is a shell builtin", item),
+                        "echo" | "exit" | "type" | "pwd" | "cd" | "history" => println!("{} is a shell builtin", item),
                         _ =>  {
                             match search_path(&item) {
                                 None => println!("{}: not found", item),
