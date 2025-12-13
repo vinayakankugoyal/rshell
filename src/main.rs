@@ -1,11 +1,11 @@
-use std::{collections::HashSet, env, fs::{self, Metadata, metadata}, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
+use std::{collections::HashSet, env, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
 #[allow(unused_imports)]
 use std::io::{self, Write};
 
 fn main() -> io::Result<()> {
     // TODO: Uncomment the code below to pass the first stage
 
-    let builtins = HashSet::from(["echo", "exit", "type"]);
+    let builtins = HashSet::from(["echo", "exit", "type", "pwd"]);
 
     loop {
         print!("$ ");
@@ -41,6 +41,11 @@ fn main() -> io::Result<()> {
                 }
             },
 
+            "pwd" => {
+                let pwd = env::current_dir()?;
+                println!("{}", pwd.display());
+            },
+
             _ => {
                 match search_path(parts[0]) {
                     None => println!("{}: command not found", parts[0]),
@@ -52,7 +57,7 @@ fn main() -> io::Result<()> {
                             cmd.arg(param);
                         }
 
-                        if let Some(path) = env::var_os("PATH") {
+                        if let Ok(path) = env::var("PATH") {
                             cmd.env("PATH", path);
                         }
 
@@ -70,7 +75,7 @@ fn main() -> io::Result<()> {
 
 fn search_path(executable: &str) -> Option<PathBuf> {
 
-    let path = env::var_os("PATH")?;
+    let path = env::var("PATH").unwrap_or_default();
 
     for mut dir in env::split_paths(&path) {
         dir.push(executable);
