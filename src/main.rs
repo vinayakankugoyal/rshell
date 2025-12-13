@@ -44,10 +44,14 @@ fn main() -> io::Result<()> {
 
             "cd" => {
                 if parts.len() == 2 {
-                    match env::set_current_dir(parts[1]) {
+                    let mut path = parts[1].to_string();
+                    if parts[1] == "~" {
+                            path = env::var("HOME").unwrap_or_default();
+                    }
+                    match env::set_current_dir(&path) {
                         Ok(_) => {},
                         Err(_) => {
-                            println!("cd: {}: No such file or directory", parts[1]);
+                            println!("cd: {}: No such file or directory", path);
                         },
                     }
                 } else {
