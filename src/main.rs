@@ -5,7 +5,7 @@ use std::io::{self, Write};
 fn main() -> io::Result<()> {
     // TODO: Uncomment the code below to pass the first stage
 
-    let builtins = HashSet::from(["echo", "exit", "type", "pwd"]);
+    let builtins = HashSet::from(["echo", "exit", "type", "pwd", "cd"]);
 
     loop {
         print!("$ ");
@@ -44,6 +44,19 @@ fn main() -> io::Result<()> {
             "pwd" => {
                 let pwd = env::current_dir()?;
                 println!("{}", pwd.display());
+            },
+
+            "cd" => {
+                if parts.len() == 2 {
+                    match env::set_current_dir(parts[1]) {
+                        Ok(_) => {},
+                        Err(_) => {
+                            println!("cd: {}: No such file or directory", parts[1]);
+                        },
+                    }
+                } else {
+                    println!("incorrect usage of cd")
+                }
             },
 
             _ => {
