@@ -3,20 +3,26 @@ use std::{env, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
 use std::io::{self, Write};
 
 fn main() -> io::Result<()> {
+
+    let mut history: Vec<String> = Vec::new();
+
     loop {
         print!("$ ");
         io::stdout().flush().unwrap();
 
         let mut command = String::new();
-        io::stdin().read_line(&mut command).unwrap();
+        io::stdin().read_line(&mut command)?;
 
         let trimmed_command = command.trim();
+
+        history.push(trimmed_command.to_string());
 
         let parts: Vec<&str> = trimmed_command.split(" ").collect();
 
         if parts.len() == 0 {
             continue;
         }
+
 
         match parts[0] {
             "exit" => return Ok(()),
@@ -56,6 +62,12 @@ fn main() -> io::Result<()> {
                     }
                 } else {
                     println!("incorrect usage of cd")
+                }
+            },
+
+            "history" => {
+                for (i, h) in history.iter().enumerate() {
+                    println!("{} {}", i, h)
                 }
             },
 
