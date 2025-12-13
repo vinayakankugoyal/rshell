@@ -1,12 +1,8 @@
-use std::{collections::HashSet, env, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
+use std::{env, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
 #[allow(unused_imports)]
 use std::io::{self, Write};
 
 fn main() -> io::Result<()> {
-    // TODO: Uncomment the code below to pass the first stage
-
-    let builtins = HashSet::from(["echo", "exit", "type", "pwd", "cd"]);
-
     loop {
         print!("$ ");
         io::stdout().flush().unwrap();
@@ -29,14 +25,14 @@ fn main() -> io::Result<()> {
 
             "type" => {
                 for item in parts[1..].iter() {
-                    if builtins.contains(item) {
-                        println!("{} is a shell builtin", item);
-                        continue;
-                    }
-
-                    match search_path(&item) {
-                        None => println!("{}: not found", item),
-                        Some(path) => println!("{} is {}", item, path.display())
+                    match *item {
+                        "echo" | "exit" | "type" | "pwd" | "cd" => println!("{} is a shell builtin", item),
+                        _ =>  {
+                            match search_path(&item) {
+                                None => println!("{}: not found", item),
+                                Some(path) => println!("{} is {}", item, path.display())
+                            }
+                        },
                     }
                 }
             },
