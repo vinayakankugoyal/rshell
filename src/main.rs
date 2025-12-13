@@ -1,8 +1,11 @@
+use std::collections::HashSet;
 #[allow(unused_imports)]
 use std::io::{self, Write};
 
 fn main() {
     // TODO: Uncomment the code below to pass the first stage
+
+    let builtins = HashSet::from(["echo", "exit", "type"]);
 
     loop {
         print!("$ ");
@@ -23,6 +26,16 @@ fn main() {
             "exit" => return,
 
             "echo" => println!("{}", parts[1..].join(" ")),
+
+            "type" => {
+                for item in parts[1..].iter() {
+                    if builtins.contains(item) {
+                        println!("{} is a shell builtin", item)
+                    } else {
+                        println!("{}: command not found", item)
+                    }
+                }
+            },
 
             _ => println!("{}: command not found", parts[0])
         }
