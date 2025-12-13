@@ -1,6 +1,8 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, env, fs::{self, Metadata, metadata}, os::unix::fs::PermissionsExt, path::PathBuf};
 #[allow(unused_imports)]
 use std::io::{self, Write};
+
+use anyhow::Error;
 
 fn main() {
     // TODO: Uncomment the code below to pass the first stage
@@ -30,9 +32,13 @@ fn main() {
             "type" => {
                 for item in parts[1..].iter() {
                     if builtins.contains(item) {
-                        println!("{} is a shell builtin", item)
-                    } else {
-                        println!("{}: not found", item)
+                        println!("{} is a shell builtin", item);
+                        continue;
+                    }
+
+                    match search_path(&item) {
+                        None => println!("{}: not found", item),
+                        Some(path) => println!("{} is {}", item, path.display())
                     }
                 }
             },
@@ -40,4 +46,30 @@ fn main() {
             _ => println!("{}: command not found", parts[0])
         }
     }
+}
+
+
+fn search_path(executable: &str) -> Option<PathBuf> {
+
+    let path = env::var_os("PATH")?;
+
+    for mut dir in env::split_paths(&path) {
+        dir.push(executable);
+
+        if let Ok(metadata) = dir.metadata() {
+            if !metadata.is_file() {
+                continue;
+            }
+
+            if metadata.permissions().mode() & 0o100 == 0 {
+                continue;
+            }
+
+            return Some(dir)
+
+        } else {
+            return  None;
+        }
+    }
+    return None
 }
