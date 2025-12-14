@@ -178,6 +178,7 @@ fn handle_command(command: String, history: &mut Vec<String>, history_idx: &mut 
 
             match parts[0] {
                 "exit" => {
+                    save_history(history);
                     disable_raw_mode().unwrap();
                     exit(0)
                 },
@@ -350,18 +351,36 @@ fn handle_command(command: String, history: &mut Vec<String>, history_idx: &mut 
 }
 
 fn load_history(history: &mut Vec<String>) {
-    let hist_file: String = env::var("HISTFILE").unwrap_or_default();
-
-    if let Ok(file )= File::open(hist_file) {
-        let file_reader = BufReader::new(file);
-        for line in file_reader.lines() {
-            let line = line.unwrap_or_default();
-            if line.is_empty() {
-                break;
+    match env::var("HISTFILE") {
+        Ok(hist_file) => {
+            if let Ok(file )= File::open(hist_file) {
+                let file_reader = BufReader::new(file);
+                for line in file_reader.lines() {
+                    let line = line.unwrap_or_default();
+                    if line.is_empty() {
+                        break;
+                    }
+                                        
+                    history.push(line);
+                }
             }
-                                
-            history.push(line);
-        }
+        },
+        Err(_) => {},
+    }
+}
+
+fn save_history(history: &mut Vec<String>) {
+    match env::var("HISTFILE") {
+        Ok(hist_file) => {
+            if let Ok(file )= OpenOptions::new().append(true).open(hist_file) { 
+                let mut writer = BufWriter::new(file);
+                for h in history.iter() {
+                    writeln!(writer, "{}", h).unwrap();
+                }
+                writer.flush().unwrap();
+            }
+        },
+        Err(_) => {},
     }
 }
 
