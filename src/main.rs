@@ -1,4 +1,4 @@
-use std::{env, os::unix::fs::PermissionsExt, path::PathBuf, process::{Command, exit}};
+use std::{collections::HashSet, env, os::unix::fs::PermissionsExt, path::PathBuf, process::{Command, exit}};
 #[allow(unused_imports)]
 use std::io::{self, Write};
 use crossterm::{
@@ -9,6 +9,9 @@ use crossterm::{
 fn main() -> io::Result<()> {
 
     let executables = known_executables();
+    let mut found_executables: HashSet<String> = HashSet::new();
+    let mut in_multi_found_view = false;
+
 
     let mut hidx: Option<usize> = None;
     let mut history: Vec<String> = Vec::new();
@@ -100,36 +103,56 @@ fn main() -> io::Result<()> {
                 },
                 KeyCode::Tab => {
                     let builtins = vec!["echo", "exit", "type", "pwd", "cd", "history"];
-                    let mut found = false;
                     for b in builtins {
                         if b.starts_with(&command) {
-                            command = b.to_string() + " ";
-                            print!("\r\x1b[K");
-                            print!("$ {}", command);
-                            io::stdout().flush()?;
-                            found = true;
-                            break;
+                            // command = b.to_string() + " ";
+                            // print!("\r\x1b[K");
+                            // print!("$ {}", command);
+                            // io::stdout().flush()?;
+                            found_executables.insert(b.to_string());
+                            // break;
                         }
-                    }
-
-                    if found {
-                        continue;
                     }
 
                     for exec in executables.iter() {
                         if exec.starts_with(&command) {
-                            command = exec.clone() + " ";
-                            print!("\r\x1b[K");
-                            print!("$ {}", command);
-                            io::stdout().flush()?;
-                            found = true;
-                            break;
+                            // command = exec.clone() + " ";
+                            // print!("\r\x1b[K");
+                            // print!("$ {}", command);
+                            // io::stdout().flush()?;
+                            found_executables.insert(exec.clone());
+                            // break;
                         }
                     }
 
-                    if !found {
+                    if found_executables.is_empty() {
                         io::stdout().write_all(b"\x07")?;
                         io::stdout().flush()?;
+                        continue;
+                    }
+
+                    if found_executables.len() == 1 {
+                        let options : Vec<String> = found_executables.iter().cloned().collect();
+                        command = options.join("");
+                        print!("\r\x1b[K");
+                        print!("$ {} ", command);
+                        io::stdout().flush()?;
+                        found_executables.clear();
+                    } else {
+                        if !in_multi_found_view {
+                            io::stdout().write_all(b"\x07")?;
+                            io::stdout().flush()?;
+                            in_multi_found_view = true;
+                            continue;
+                        } else {
+                            let options : Vec<String> = found_executables.iter().cloned().collect();
+
+                            print!("\r\n{}", options.join("  "));
+                            print!("\r\n$ {}", command);
+                            io::stdout().flush()?;
+                            found_executables.clear();
+                            in_multi_found_view = false;
+                        }
                     }
                 },
 
