@@ -133,9 +133,9 @@ fn main() -> io::Result<()> {
 
                     if found_executables.len() == 1 {
                         let options : Vec<String> = found_executables.iter().cloned().collect();
-                        command = options.join("");
+                        command = options.join("") + " ";
                         print!("\r\x1b[K");
-                        print!("$ {} ", command);
+                        print!("$ {}", command);
                         io::stdout().flush()?;
                         found_executables.clear();
                     } else {
