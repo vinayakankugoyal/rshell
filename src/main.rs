@@ -99,13 +99,21 @@ fn main() -> io::Result<()> {
                 },
                 KeyCode::Tab => {
                     let builtins = vec!["echo", "exit", "type", "pwd", "cd", "history"];
+                    let mut found = false;
                     for b in builtins {
                         if b.starts_with(&command) {
                             command = b.to_string() + " ";
                             print!("\r\x1b[K");
                             print!("$ {}", command);
                             io::stdout().flush()?;
+                            found = true;
+                            break;
                         }
+                    }
+
+                    if !found {
+                        io::stdout().write_all(b"\0x7")?;
+                        io::stdout().flush()?;
                     }
                 },
 
