@@ -79,23 +79,23 @@ fn main() -> io::Result<()> {
                     }
 
                     if hidx == None {
+                        // Start at the most recent command
                         hidx = Some(history.len() - 1);
-                    }
-
-                    if let Some(val) = hidx {
-                        if val < history.len() {
-                            // Clear current line.
+                        // Clear current line and display the history item
+                        print!("\r\x1b[K");
+                        print!("$ {}", history[history.len() - 1]);
+                        io::stdout().flush()?;
+                        command = history[history.len() - 1].clone();
+                    } else if let Some(val) = hidx {
+                        if val > 0 {
+                            // Move to previous (older) history item
+                            hidx = Some(val - 1);
                             print!("\r\x1b[K");
-                            // Print prompt and history item.
-                            print!("$ {}", history[val]);
+                            print!("$ {}", history[val - 1]);
                             io::stdout().flush()?;
-                            // Update command to the history item.
-                            command = history[val].clone();
-                            // Move to previous history entry if available.
-                            if val > 0 {
-                                hidx = Some(val - 1);
-                            }
+                            command = history[val - 1].clone();
                         }
+                        // If val == 0, we're at the oldest item, do nothing
                     }
                 },
 
