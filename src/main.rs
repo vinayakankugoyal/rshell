@@ -355,19 +355,26 @@ fn handle_command(command: String, history: &mut Vec<String>, history_idx: &mut 
 
 
 fn process_piped_command(commands: String) {
+    disable_raw_mode().unwrap();
+
+    let cmds: Vec<&str> = commands.split("|").collect();
+    let num_cmds = cmds.len();
     let mut prev_cmd: Option<Child> = None;
-    for command in commands.split("|") {
+
+    for (idx, command) in cmds.iter().enumerate() {
         let trimmed = command.trim();
         let parts: Vec<&str> = trimmed.split_whitespace().collect();
         if parts.is_empty() {
             continue;
         }
 
+        let is_last = idx == num_cmds - 1;
+
         match prev_cmd {
             None => {
                 let cmd = Command::new(parts[0])
                     .args(&parts[1..])
-                    .stdout(Stdio::piped())
+                    .stdout(if is_last { Stdio::inherit() } else { Stdio::piped() })
                     .spawn()
                     .expect("failed");
                 prev_cmd = Some(cmd);
@@ -376,20 +383,19 @@ fn process_piped_command(commands: String) {
                 let cmd = Command::new(parts[0])
                     .args(&parts[1..])
                     .stdin(output.stdout.take().unwrap())
-                    .stdout(Stdio::piped())
+                    .stdout(if is_last { Stdio::inherit() } else { Stdio::piped() })
                     .spawn()
                     .expect("failed");
                 prev_cmd = Some(cmd);
             },
         }
     }
-    if let Some(output) = prev_cmd {
-        let result = output.wait_with_output().unwrap();
-        io::stdout().write_all(&result.stdout).unwrap();
-        io::stderr().write_all(&result.stderr).unwrap_or_default();
 
-        io::stdout().flush().unwrap_or_default();
+    if let Some(mut output) = prev_cmd {
+        output.wait().unwrap_or_default();
     }
+
+    enable_raw_mode().unwrap();
 }
 
 fn load_history(history: &mut Vec<String>) {
