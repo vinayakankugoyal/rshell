@@ -112,7 +112,7 @@ fn main() -> io::Result<()> {
                     }
 
                     if !found {
-                        io::stdout().write_all(b"\0x7")?;
+                        io::stdout().write_all(b"\x07")?;
                         io::stdout().flush()?;
                     }
                 },
