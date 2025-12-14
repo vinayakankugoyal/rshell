@@ -1,4 +1,4 @@
-use std::{collections::HashSet, env, fs::{File, OpenOptions}, io::{BufRead, BufReader, BufWriter}, os::unix::fs::PermissionsExt, path::PathBuf, process::{Command, exit}};
+use std::{collections::HashSet, env, fs::{File, OpenOptions}, io::{BufRead, BufReader, BufWriter}, os::unix::{fs::PermissionsExt}, path::PathBuf, process::{Child, Command, Stdio, exit}};
 #[allow(unused_imports)]
 use std::io::{self, Write};
 use crossterm::{
@@ -170,184 +170,226 @@ fn main() -> io::Result<()> {
 
 fn handle_command(command: String, history: &mut Vec<String>, history_idx: &mut Option<usize>) {
     let trimmed_command: &str = command.trim();
-                let parts: Vec<&str> = trimmed_command.split(" ").collect();
-                if parts.len() == 0 {
-                    return;
+    let parts: Vec<&str> = trimmed_command.split(" ").collect();
+    if parts.len() == 0 {
+        return;
+    }
+
+    if trimmed_command.contains("|") {
+        process_piped_command(trimmed_command.to_string());
+        return;
+    }
+
+
+    match parts[0] {
+        "exit" => {
+            save_history(history, history_idx);
+            disable_raw_mode().unwrap();
+            exit(0)
+        },
+
+        "echo" => {
+            println!("{}", parts[1..].join(" "));
+        },
+
+        "type" => {
+            for item in parts[1..].iter() {
+                match *item {
+                    "echo" | "exit" | "type" | "pwd" | "cd" | "history" => println!("{} is a shell builtin", item),
+                    _ =>  {
+                        match search_path(&item) {
+                            None => println!("{}: not found", item),
+                            Some(path) => println!("{} is {}", item, path.display())
+                        }
+                    },
                 }
+            }
+        },
 
+        "pwd" => {
+            let pwd = env::current_dir().unwrap_or_default();
+            println!("{}", pwd.display());
+        },
 
-            match parts[0] {
-                "exit" => {
-                    save_history(history, history_idx);
-                    disable_raw_mode().unwrap();
-                    exit(0)
+        "cd" => {
+            if parts.len() == 2 {
+                let mut path = parts[1].to_string();
+                if parts[1] == "~" {
+                        path = env::var("HOME").unwrap_or_default();
+                }
+                match env::set_current_dir(&path) {
+                    Ok(_) => {},
+                    Err(_) => {
+                        println!("cd: {}: No such file or directory", path);
+                    },
+                }
+            } else {
+                println!("incorrect usage of cd");
+            }
+        },
+
+        "history" => {
+            match parts.len() {
+                1 => {
+                    for (i, h) in history.iter().enumerate() {
+                        print!("{} {}\r\n", i, h);
+                    }
+                    io::stdout().flush().unwrap_or_default();
                 },
-
-                "echo" => {
-                    println!("{}", parts[1..].join(" "));
-                },
-
-                "type" => {
-                    for item in parts[1..].iter() {
-                        match *item {
-                            "echo" | "exit" | "type" | "pwd" | "cd" | "history" => println!("{} is a shell builtin", item),
-                            _ =>  {
-                                match search_path(&item) {
-                                    None => println!("{}: not found", item),
-                                    Some(path) => println!("{} is {}", item, path.display())
+                2 => {
+                    match parts[1].parse::<usize>() {
+                        Ok(val) => {
+                            if val > history.len() {
+                                for (i, h) in history.iter().enumerate() {
+                                    print!("{} {}\r\n", i, h);
                                 }
-                            },
-                        }
-                    }
-                },
-
-                "pwd" => {
-                    let pwd = env::current_dir().unwrap_or_default();
-                    println!("{}", pwd.display());
-                },
-
-                "cd" => {
-                    if parts.len() == 2 {
-                        let mut path = parts[1].to_string();
-                        if parts[1] == "~" {
-                                path = env::var("HOME").unwrap_or_default();
-                        }
-                        match env::set_current_dir(&path) {
-                            Ok(_) => {},
-                            Err(_) => {
-                                println!("cd: {}: No such file or directory", path);
-                            },
-                        }
-                    } else {
-                        println!("incorrect usage of cd");
-                    }
-                },
-
-                "history" => {
-                    match parts.len() {
-                        1 => {
-                            for (i, h) in history.iter().enumerate() {
-                                print!("{} {}\r\n", i, h);
+                            } else {
+                                let start_idx = history.len() - val;
+                                for i in start_idx..history.len() {
+                                    print!("{} {}\r\n", i, history[i]);
+                                }
                             }
                             io::stdout().flush().unwrap_or_default();
-                        },
-                        2 => {
-                            match parts[1].parse::<usize>() {
-                                Ok(val) => {
-                                    if val > history.len() {
-                                        for (i, h) in history.iter().enumerate() {
-                                            print!("{} {}\r\n", i, h);
-                                        }
-                                    } else {
-                                        let start_idx = history.len() - val;
-                                        for i in start_idx..history.len() {
-                                            print!("{} {}\r\n", i, history[i]);
-                                        }
+                        }
+                        ,
+                        Err(_) => {
+                            print!("incorrect usage of history\r\n");
+                            io::stdout().flush().unwrap_or_default();
+                        }
+                    }
+                },
+                3 => {
+                    match parts[1] {
+                        "-r" => {
+                            if let Ok(file )= File::open(parts[2]) {
+                                let file_reader = BufReader::new(file);
+                                for line in file_reader.lines() {
+                                    let line = line.unwrap_or_default();
+                                    if line.is_empty() {
+                                        break;
                                     }
-                                    io::stdout().flush().unwrap_or_default();
-                                }
-                                ,
-                                Err(_) => {
-                                    print!("incorrect usage of history\r\n");
-                                    io::stdout().flush().unwrap_or_default();
+                        
+                                    history.push(line);
                                 }
                             }
                         },
-                        3 => {
-                            match parts[1] {
-                                "-r" => {
-                                    if let Ok(file )= File::open(parts[2]) {
-                                        let file_reader = BufReader::new(file);
-                                        for line in file_reader.lines() {
-                                            let line = line.unwrap_or_default();
-                                            if line.is_empty() {
-                                                break;
-                                            }
-                                
-                                            history.push(line);
-                                        }
-                                    }
-                                },
-                                "-w" => {
-                                    if let Ok(file) = File::create(parts[2]) {
+                        "-w" => {
+                            if let Ok(file) = File::create(parts[2]) {
+                                let mut writer = BufWriter::new(file);
+                                for h in history.iter() {
+                                    writeln!(writer, "{}", h).unwrap();
+                                }
+                                writer.flush().unwrap();
+                            }
+                        },
+                        "-a" => {
+                            match history_idx {
+                                None => {
+                                    if let Ok(file )= OpenOptions::new().append(true).open(parts[2]) {  
                                         let mut writer = BufWriter::new(file);
-                                        for h in history.iter() {
+                                        for h in &history[..] {
                                             writeln!(writer, "{}", h).unwrap();
                                         }
                                         writer.flush().unwrap();
+                                        *history_idx = Some(history.len());
                                     }
                                 },
-                                "-a" => {
-                                    match history_idx {
-                                        None => {
-                                            if let Ok(file )= OpenOptions::new().append(true).open(parts[2]) {  
-                                                let mut writer = BufWriter::new(file);
-                                                for h in &history[..] {
-                                                    writeln!(writer, "{}", h).unwrap();
-                                                }
-                                                writer.flush().unwrap();
-                                                *history_idx = Some(history.len());
-                                            }
-                                        },
-                                        Some(idx) => {
-                                            if history.len() == *idx {
-                                                return;
-                                            }
-                                            if let Ok(file )= OpenOptions::new().append(true).open(parts[2]) {  
-                                                let mut writer = BufWriter::new(file);
-                                                for h in &history[*idx..] {
-                                                    writeln!(writer, "{}", h).unwrap();
-                                                }
-                                                writer.flush().unwrap();
-                                                *history_idx = Some(history.len());
-                                            }
-                                        },
-                                        
+                                Some(idx) => {
+                                    if history.len() == *idx {
+                                        return;
                                     }
-                                    
-                                }
-                                _ => {},
+                                    if let Ok(file )= OpenOptions::new().append(true).open(parts[2]) {  
+                                        let mut writer = BufWriter::new(file);
+                                        for h in &history[*idx..] {
+                                            writeln!(writer, "{}", h).unwrap();
+                                        }
+                                        writer.flush().unwrap();
+                                        *history_idx = Some(history.len());
+                                    }
+                                },
+                                
                             }
                             
-                        },
-                        _ => {
-                        },
+                        }
+                        _ => {},
                     }
+                    
                 },
-
                 _ => {
-                    match search_path(parts[0]) {
-                        None => {
-                            println!("{}: command not found", parts[0]);
-                        },
-                        Some(_) => {
-                            disable_raw_mode().unwrap();
-
-                            let mut cmd = Command::new(parts[0]);
-
-                            for param in parts[1..].iter() {
-                                cmd.arg(param);
-                            }
-
-                            if let Ok(path) = env::var("PATH") {
-                                cmd.env("PATH", path);
-                            }
-
-                            match cmd.output() {
-                                Ok(op) => {
-                                    io::stdout().write_all(&op.stdout).unwrap_or_default();
-                                    io::stderr().write_all(&op.stderr).unwrap_or_default();
-                                },
-                                Err(_) => {
-                                }
-                            }
-
-                            enable_raw_mode().unwrap();
-
-                        },
-                    }
                 },
             }
+        },
+
+        _ => {
+            match search_path(parts[0]) {
+                None => {
+                    println!("{}: command not found", parts[0]);
+                },
+                Some(_) => {
+                    disable_raw_mode().unwrap();
+
+                    let mut cmd = Command::new(parts[0]);
+
+                    cmd.args(&parts[1..]);
+                    
+                    if let Ok(path) = env::var("PATH") {
+                        cmd.env("PATH", path);
+                    }
+
+                    match cmd.output() {
+                        Ok(op) => {
+                            io::stdout().write_all(&op.stdout).unwrap_or_default();
+                            io::stderr().write_all(&op.stderr).unwrap_or_default();
+                        },
+                        Err(_) => {
+                        }
+                    }
+
+                    enable_raw_mode().unwrap();
+
+                },
+            }
+        },
+    }
+}
+
+
+fn process_piped_command(commands: String) {
+    let mut prev_cmd: Option<Child> = None;
+    for command in commands.split("|") {
+        let trimmed = command.trim();
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+        if parts.is_empty() {
+            continue;
+        }
+
+        match prev_cmd {
+            None => {
+                let cmd = Command::new(parts[0])
+                    .args(&parts[1..])
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .expect("failed");
+                prev_cmd = Some(cmd);
+            },
+            Some(mut output) => {
+                let cmd = Command::new(parts[0])
+                    .args(&parts[1..])
+                    .stdin(output.stdout.take().unwrap())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .expect("failed");
+                prev_cmd = Some(cmd);
+            },
+        }
+    }
+    if let Some(output) = prev_cmd {
+        let result = output.wait_with_output().unwrap();
+        io::stdout().write_all(&result.stdout).unwrap();
+        io::stderr().write_all(&result.stderr).unwrap_or_default();
+
+        io::stdout().flush().unwrap_or_default();
+    }
 }
 
 fn load_history(history: &mut Vec<String>) {
