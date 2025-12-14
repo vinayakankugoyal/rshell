@@ -122,10 +122,13 @@ fn main() -> io::Result<()> {
 
 
 fn parse_command_args(input: &str) -> Vec<String> {
+
+    let adjacent_removed = input.to_string().replace("''", "");
+
     let mut args = Vec::new();
     let mut current_arg = String::new();
     let mut in_quotes = false;
-    let mut chars = input.chars().peekable();
+    let mut chars = adjacent_removed.chars().peekable();
     while let Some(ch) = chars.next() {
         match ch {
             '"' => {
@@ -152,7 +155,7 @@ fn parse_command_args(input: &str) -> Vec<String> {
 
 fn handle_command(command: String, history: &mut history::History, autocomplete: &autocomplete::Autocomplete) {
     let trimmed_command: &str = command.trim();
-    let parts: Vec<&str> = trimmed_command.split(" ").collect();
+    let parts: Vec<String> = parse_command_args(trimmed_command);
     if parts.len() == 0 {
         return;
     }
@@ -163,7 +166,7 @@ fn handle_command(command: String, history: &mut history::History, autocomplete:
     }
 
 
-    match parts[0] {
+    match parts[0].as_str() {
         "exit" => {
             history.append();
             disable_raw_mode().unwrap();
@@ -231,15 +234,15 @@ fn handle_command(command: String, history: &mut history::History, autocomplete:
                     }
                 },
                 3 => {
-                    match parts[1] {
+                    match parts[1].as_str() {
                         "-r" => {
-                            history.read_file(parts[2]);
+                            history.read_file(parts[2].as_str());
                         },
                         "-w" => {
-                            history.write_file(parts[2]);
+                            history.write_file(parts[2].as_str());
                         },
                         "-a" => {
-                            history.append_file(parts[2]);
+                            history.append_file(parts[2].as_str());
                         }
                         _ => {},
                     }
@@ -250,14 +253,14 @@ fn handle_command(command: String, history: &mut history::History, autocomplete:
         },
 
         _ => {
-            match autocomplete.get_path(parts[0]) {
+            match autocomplete.get_path(parts[0].as_str()) {
                 None => {
                     println!("{}: command not found", parts[0]);
                 },
                 Some(_) => {
                     disable_raw_mode().unwrap();
 
-                    let mut cmd = Command::new(parts[0]);
+                    let mut cmd = Command::new(parts[0].as_str());
 
                     cmd.args(&parts[1..]);
                     
