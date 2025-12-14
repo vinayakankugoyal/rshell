@@ -1,4 +1,7 @@
-use std::{collections::HashSet, env, fs::{File, OpenOptions}, io::{BufRead, BufReader, BufWriter}, os::unix::{fs::PermissionsExt}, path::PathBuf, process::{Child, Command, Stdio, exit}};
+mod history;
+mod autocomplete;
+
+use std::{collections::HashSet, env, process::{Command, Stdio, exit}};
 #[allow(unused_imports)]
 use std::io::{self, Write};
 use crossterm::{
@@ -6,19 +9,18 @@ use crossterm::{
     terminal::{disable_raw_mode, enable_raw_mode},
 };
 
+use crate::{autocomplete::Autocomplete, history::History};
+
 fn main() -> io::Result<()> {
 
-    let executables = known_executables();
+    let autocomplete = Autocomplete::new();
+
     let mut found_executables: HashSet<String> = HashSet::new();
     let mut in_multi_found_view = false;
 
-
-    let mut hidx: Option<usize> = None;
-    let mut history: Vec<String> = Vec::new();
     let mut command = String::new();
 
-    load_history(&mut history);
-    let mut history_append_idx: Option<usize> = Some(history.len());
+    let mut history = History::new();
 
     enable_raw_mode()?;
 
@@ -35,11 +37,11 @@ fn main() -> io::Result<()> {
                     print!("\r\n");
                     io::stdout().flush()?;
                     history.push(command.clone());
-                    handle_command(command.clone(), &mut history, &mut history_append_idx);
+                    handle_command(command.clone(), &mut history, &autocomplete);
                     command.clear();
                     print!("\r$ ");
                     io::stdout().flush()?;
-                    hidx = None;
+                    history.reset_history_arrow();
                 }
                 KeyCode::Char(c) => {
                     command.push(c);
@@ -54,79 +56,30 @@ fn main() -> io::Result<()> {
                     }
                 },
                 KeyCode::Down => {
-                    if history.is_empty() {
-                        continue;
-                    }
-
-                    if hidx == None {
-                        continue;
-                    }
-
-                    if let Some(val) = hidx {
-                        if val < history.len() - 1 {
-                            // Move to next (more recent) history item
+                    match history.move_down() {
+                        None => {},
+                        Some(historic_command) => {
                             print!("\r\x1b[K");
-                            print!("$ {}", history[val + 1]);
+                            print!("$ {}", historic_command);
+                            command = historic_command;
                             io::stdout().flush()?;
-                            command = history[val + 1].clone();
-                            hidx = Some(val + 1);
-                        } else {
-                            // Reached the end of history, clear to empty line
-                            print!("\r\x1b[K");
-                            print!("$ ");
-                            io::stdout().flush()?;
-                            command.clear();
-                            hidx = None;
                         }
                     }
                 },
                 KeyCode::Up => {
-                    if history.is_empty() {
-                        continue;
-                    }
-
-                    if hidx == None {
-                        let idx = history.len() - 1;
-                        hidx = Some(idx);
-                        let historic_command = history[idx].clone();
-                        print!("\r\x1b[K");
-                        print!("$ {}", historic_command);
-                        io::stdout().flush()?;
-                        command = historic_command;
-                    } else if let Some(prev_idx) = hidx {
-                        if prev_idx > 0 {
-                            let idx = prev_idx - 1;
-                            hidx = Some(idx);
+                    match history.move_up() {
+                        None => {},
+                        Some(historic_command) => {
                             print!("\r\x1b[K");
-                            print!("$ {}", history[idx]);
+                            print!("$ {}", historic_command);
                             io::stdout().flush()?;
-                            command = history[idx].clone();
+                            command = historic_command;
                         }
                     }
                 },
                 KeyCode::Tab => {
-                    let builtins = vec!["echo", "exit", "type", "pwd", "cd", "history"];
-                    for b in builtins {
-                        if b.starts_with(&command) {
-                            // command = b.to_string() + " ";
-                            // print!("\r\x1b[K");
-                            // print!("$ {}", command);
-                            // io::stdout().flush()?;
-                            found_executables.insert(b.to_string());
-                            // break;
-                        }
-                    }
 
-                    for exec in executables.iter() {
-                        if exec.starts_with(&command) {
-                            // command = exec.clone() + " ";
-                            // print!("\r\x1b[K");
-                            // print!("$ {}", command);
-                            // io::stdout().flush()?;
-                            found_executables.insert(exec.clone());
-                            // break;
-                        }
-                    }
+                    found_executables = autocomplete.match_command(&command);
 
                     if found_executables.is_empty() {
                         io::stdout().write_all(b"\x07")?;
@@ -168,7 +121,7 @@ fn main() -> io::Result<()> {
 }
 
 
-fn handle_command(command: String, history: &mut Vec<String>, history_idx: &mut Option<usize>) {
+fn handle_command(command: String, history: &mut history::History, autocomplete: &autocomplete::Autocomplete) {
     let trimmed_command: &str = command.trim();
     let parts: Vec<&str> = trimmed_command.split(" ").collect();
     if parts.len() == 0 {
@@ -176,14 +129,14 @@ fn handle_command(command: String, history: &mut Vec<String>, history_idx: &mut 
     }
 
     if trimmed_command.contains("|") {
-        process_piped_command(trimmed_command.to_string());
+        process_piped_command(trimmed_command.to_string(), history, autocomplete);
         return;
     }
 
 
     match parts[0] {
         "exit" => {
-            save_history(history, history_idx);
+            history.append();
             disable_raw_mode().unwrap();
             exit(0)
         },
@@ -194,12 +147,13 @@ fn handle_command(command: String, history: &mut Vec<String>, history_idx: &mut 
 
         "type" => {
             for item in parts[1..].iter() {
-                match *item {
-                    "echo" | "exit" | "type" | "pwd" | "cd" | "history" => println!("{} is a shell builtin", item),
-                    _ =>  {
-                        match search_path(&item) {
-                            None => println!("{}: not found", item),
-                            Some(path) => println!("{} is {}", item, path.display())
+                match autocomplete.get_path(item) {
+                    None => println!("{}: not found", item),
+
+                    Some(path) => {
+                        match path.len() {
+                            0 => println!("{} is a shell builtin", item),
+                            _ => println!("{} is {}", item, path)
                         }
                     },
                 }
@@ -231,24 +185,13 @@ fn handle_command(command: String, history: &mut Vec<String>, history_idx: &mut 
         "history" => {
             match parts.len() {
                 1 => {
-                    for (i, h) in history.iter().enumerate() {
-                        print!("{} {}\r\n", i, h);
-                    }
+                    history.show();
                     io::stdout().flush().unwrap_or_default();
                 },
                 2 => {
                     match parts[1].parse::<usize>() {
                         Ok(val) => {
-                            if val > history.len() {
-                                for (i, h) in history.iter().enumerate() {
-                                    print!("{} {}\r\n", i, h);
-                                }
-                            } else {
-                                let start_idx = history.len() - val;
-                                for i in start_idx..history.len() {
-                                    print!("{} {}\r\n", i, history[i]);
-                                }
-                            }
+                            history.show_n(val);
                             io::stdout().flush().unwrap_or_default();
                         }
                         ,
@@ -261,59 +204,16 @@ fn handle_command(command: String, history: &mut Vec<String>, history_idx: &mut 
                 3 => {
                     match parts[1] {
                         "-r" => {
-                            if let Ok(file )= File::open(parts[2]) {
-                                let file_reader = BufReader::new(file);
-                                for line in file_reader.lines() {
-                                    let line = line.unwrap_or_default();
-                                    if line.is_empty() {
-                                        break;
-                                    }
-                        
-                                    history.push(line);
-                                }
-                            }
+                            history.read_file(parts[2]);
                         },
                         "-w" => {
-                            if let Ok(file) = File::create(parts[2]) {
-                                let mut writer = BufWriter::new(file);
-                                for h in history.iter() {
-                                    writeln!(writer, "{}", h).unwrap();
-                                }
-                                writer.flush().unwrap();
-                            }
+                            history.write_file(parts[2]);
                         },
                         "-a" => {
-                            match history_idx {
-                                None => {
-                                    if let Ok(file )= OpenOptions::new().append(true).open(parts[2]) {  
-                                        let mut writer = BufWriter::new(file);
-                                        for h in &history[..] {
-                                            writeln!(writer, "{}", h).unwrap();
-                                        }
-                                        writer.flush().unwrap();
-                                        *history_idx = Some(history.len());
-                                    }
-                                },
-                                Some(idx) => {
-                                    if history.len() == *idx {
-                                        return;
-                                    }
-                                    if let Ok(file )= OpenOptions::new().append(true).open(parts[2]) {  
-                                        let mut writer = BufWriter::new(file);
-                                        for h in &history[*idx..] {
-                                            writeln!(writer, "{}", h).unwrap();
-                                        }
-                                        writer.flush().unwrap();
-                                        *history_idx = Some(history.len());
-                                    }
-                                },
-                                
-                            }
-                            
+                            history.append_file(parts[2]);
                         }
                         _ => {},
                     }
-                    
                 },
                 _ => {
                 },
@@ -321,7 +221,7 @@ fn handle_command(command: String, history: &mut Vec<String>, history_idx: &mut 
         },
 
         _ => {
-            match search_path(parts[0]) {
+            match autocomplete.get_path(parts[0]) {
                 None => {
                     println!("{}: command not found", parts[0]);
                 },
@@ -354,12 +254,68 @@ fn handle_command(command: String, history: &mut Vec<String>, history_idx: &mut 
 }
 
 
-fn process_piped_command(commands: String) {
+fn execute_builtin_for_pipe(parts: &[&str], history: &mut history::History, autocomplete: &autocomplete::Autocomplete) -> Vec<u8> {
+    let mut output = Vec::new();
+
+    match parts[0] {
+        "echo" => {
+            let text = format!("{}\n", parts[1..].join(" "));
+            output.extend_from_slice(text.as_bytes());
+        },
+        "pwd" => {
+            let pwd = env::current_dir().unwrap_or_default();
+            let text = format!("{}\n", pwd.display());
+            output.extend_from_slice(text.as_bytes());
+        },
+        "type" => {
+            for item in parts[1..].iter() {
+                match autocomplete.get_path(item) {
+                    None => {
+                        let text = format!("{}: not found\n", item);
+                        output.extend_from_slice(text.as_bytes());
+                    },
+                    Some(path) => {
+                        let text = if path.is_empty() {
+                            format!("{} is a shell builtin\n", item)
+                        } else {
+                            format!("{} is {}\n", item, path)
+                        };
+                        output.extend_from_slice(text.as_bytes());
+                    },
+                }
+            }
+        },
+        "history" => {
+            match parts.len() {
+                1 => {
+                    history.show();
+                },
+                2 => {
+                    match parts[1].parse::<usize>() {
+                        Ok(val) => {
+                            history.show_n(val);
+                        },
+                        Err(_) => {
+                            let text = "incorrect usage of history\n";
+                            output.extend_from_slice(text.as_bytes());
+                        }
+                    }
+                },
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+
+    output
+}
+
+fn process_piped_command(commands: String, history: &mut history::History, autocomplete: &autocomplete::Autocomplete) {
     disable_raw_mode().unwrap();
 
     let cmds: Vec<&str> = commands.split("|").collect();
     let num_cmds = cmds.len();
-    let mut prev_cmd: Option<Child> = None;
+    let mut prev_stdout: Option<Vec<u8>> = None;
 
     for (idx, command) in cmds.iter().enumerate() {
         let trimmed = command.trim();
@@ -369,123 +325,44 @@ fn process_piped_command(commands: String) {
         }
 
         let is_last = idx == num_cmds - 1;
+        let is_builtin = matches!(parts[0], "echo" | "pwd" | "type" | "history");
 
-        match prev_cmd {
-            None => {
-                let cmd = Command::new(parts[0])
-                    .args(&parts[1..])
-                    .stdout(if is_last { Stdio::inherit() } else { Stdio::piped() })
-                    .spawn()
-                    .expect("failed");
-                prev_cmd = Some(cmd);
-            },
-            Some(mut output) => {
-                let cmd = Command::new(parts[0])
-                    .args(&parts[1..])
-                    .stdin(output.stdout.take().unwrap())
-                    .stdout(if is_last { Stdio::inherit() } else { Stdio::piped() })
-                    .spawn()
-                    .expect("failed");
-                prev_cmd = Some(cmd);
-            },
+        if is_builtin {
+            // Handle builtin commands
+            let output = execute_builtin_for_pipe(&parts, history, autocomplete);
+            if is_last {
+                io::stdout().write_all(&output).unwrap_or_default();
+            } else {
+                prev_stdout = Some(output);
+            }
+        } else {
+            // Handle external commands
+            let mut cmd = Command::new(parts[0]);
+            cmd.args(&parts[1..]);
+
+            if prev_stdout.is_some() {
+                cmd.stdin(Stdio::piped());
+            }
+
+            cmd.stdout(if is_last { Stdio::inherit() } else { Stdio::piped() });
+
+            let mut child = cmd.spawn().expect("failed to spawn command");
+
+            if let Some(input) = prev_stdout.take() {
+                if let Some(mut stdin) = child.stdin.take() {
+                    stdin.write_all(&input).unwrap_or_default();
+                }
+            }
+
+            if is_last {
+                child.wait().unwrap_or_default();
+                prev_stdout = None;
+            } else {
+                let output = child.wait_with_output().expect("failed to wait");
+                prev_stdout = Some(output.stdout);
+            }
         }
-    }
-
-    if let Some(mut output) = prev_cmd {
-        output.wait().unwrap_or_default();
     }
 
     enable_raw_mode().unwrap();
-}
-
-fn load_history(history: &mut Vec<String>) {
-    match env::var("HISTFILE") {
-        Ok(hist_file) => {
-            if let Ok(file )= File::open(hist_file) {
-                let file_reader = BufReader::new(file);
-                for line in file_reader.lines() {
-                    let line = line.unwrap_or_default();
-                    if line.is_empty() {
-                        break;
-                    }
-                                        
-                    history.push(line);
-                }
-            }
-        },
-        Err(_) => {},
-    }
-}
-
-fn save_history(history: &mut Vec<String>, history_idx: &mut Option<usize>) {
-    match history_idx {
-        None => {},
-        Some(idx) => {
-            match env::var("HISTFILE") {
-                Ok(hist_file) => {
-                    if let Ok(file )= OpenOptions::new().append(true).open(hist_file) { 
-                        let mut writer = BufWriter::new(file);
-                        for h in &history[*idx..] {
-                            writeln!(writer, "{}", h).unwrap();
-                        }
-                        writer.flush().unwrap();
-                    }
-                },
-                Err(_) => {},
-            }
-        }
-    }
-    
-}
-
-fn known_executables() -> Vec<String> {
-
-    let mut executables: Vec<String> = Vec::new();
-
-    let path: String = env::var("PATH").unwrap_or_default();
-
-    for dir in env::split_paths(&path) {
-        if let Ok(entries) = dir.read_dir() {
-            for entry in entries {
-                if let Ok(entry) = entry {
-                    if let Ok(metadata) = entry.metadata() {
-                        if !metadata.is_file() {
-                            continue;
-                        }
-
-                        if metadata.permissions().mode() & 0o100 == 0 {
-                            continue;
-                        }
-
-                        executables.push(entry.file_name().to_string_lossy().to_string());
-                    }
-                }
-            }
-        }
-
-    }
-    return executables;
-}
-
-fn search_path(executable: &str) -> Option<PathBuf> {
-
-    let path: String = env::var("PATH").unwrap_or_default();
-
-    for mut dir in env::split_paths(&path) {
-        dir.push(executable);
-
-        if let Ok(metadata) = dir.metadata() {
-            if !metadata.is_file() {
-                continue;
-            }
-
-            if metadata.permissions().mode() & 0o100 == 0 {
-                continue;
-            }
-
-            return Some(dir)
-
-        }
-    }
-    return None
 }
