@@ -145,8 +145,8 @@ fn main() -> io::Result<()> {
                             in_multi_found_view = true;
                             continue;
                         } else {
-                            let options : Vec<String> = found_executables.iter().cloned().collect();
-
+                            let mut options : Vec<String> = found_executables.iter().cloned().collect();
+                            options.sort();
                             print!("\r\n{}", options.join("  "));
                             print!("\r\n$ {}", command);
                             io::stdout().flush()?;
