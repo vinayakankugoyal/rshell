@@ -1,4 +1,4 @@
-use std::{collections::HashSet, env, os::unix::fs::PermissionsExt, path::PathBuf, process::{Command, exit}};
+use std::{collections::HashSet, env, fs::File, io::{BufRead, BufReader}, os::unix::fs::PermissionsExt, path::PathBuf, process::{Command, exit}};
 #[allow(unused_imports)]
 use std::io::{self, Write};
 use crossterm::{
@@ -32,7 +32,7 @@ fn main() -> io::Result<()> {
                     print!("\r\n");
                     io::stdout().flush()?;
                     history.push(command.clone());
-                    handle_command(command.clone(), &history);
+                    handle_command(command.clone(), &mut history);
                     command.clear();
                     print!("\r$ ");
                     io::stdout().flush()?;
@@ -165,7 +165,7 @@ fn main() -> io::Result<()> {
 }
 
 
-fn handle_command(command: String, history: &Vec<String>) {
+fn handle_command(command: String, history: &mut Vec<String>) {
     let trimmed_command: &str = command.trim();
                 let parts: Vec<&str> = trimmed_command.split(" ").collect();
                 if parts.len() == 0 {
@@ -246,6 +246,19 @@ fn handle_command(command: String, history: &Vec<String>) {
                                 Err(_) => {
                                     print!("incorrect usage of history\r\n");
                                     io::stdout().flush().unwrap_or_default();
+                                }
+                            }
+                        },
+                        3 => {
+                            if let Ok(file )= File::open(parts[2]) {
+                                let file_reader = BufReader::new(file);
+                                for line in file_reader.lines() {
+                                    let line = line.unwrap_or_default();
+                                    if line.is_empty() {
+                                        break;
+                                    }
+                                
+                                    history.push(line);
                                 }
                             }
                         },
