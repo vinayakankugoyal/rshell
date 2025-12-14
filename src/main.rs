@@ -8,6 +8,7 @@ use crossterm::{
 
 fn main() -> io::Result<()> {
 
+    let executables = known_executables();
 
     let mut hidx: Option<usize> = None;
     let mut history: Vec<String> = Vec::new();
@@ -103,6 +104,21 @@ fn main() -> io::Result<()> {
                     for b in builtins {
                         if b.starts_with(&command) {
                             command = b.to_string() + " ";
+                            print!("\r\x1b[K");
+                            print!("$ {}", command);
+                            io::stdout().flush()?;
+                            found = true;
+                            break;
+                        }
+                    }
+
+                    if found {
+                        continue;
+                    }
+
+                    for exec in executables.iter() {
+                        if exec.starts_with(&command) {
+                            command = exec.clone() + " ";
                             print!("\r\x1b[K");
                             print!("$ {}", command);
                             io::stdout().flush()?;
@@ -250,9 +266,38 @@ fn handle_command(command: String, history: &Vec<String>) {
             }
 }
 
+fn known_executables() -> Vec<String> {
+
+    let mut executables: Vec<String> = Vec::new();
+
+    let path: String = env::var("PATH").unwrap_or_default();
+
+    for dir in env::split_paths(&path) {
+        if let Ok(entries) = dir.read_dir() {
+            for entry in entries {
+                if let Ok(entry) = entry {
+                    if let Ok(metadata) = entry.metadata() {
+                        if !metadata.is_file() {
+                            continue;
+                        }
+
+                        if metadata.permissions().mode() & 0o100 == 0 {
+                            continue;
+                        }
+
+                        executables.push(entry.file_name().to_string_lossy().to_string());
+                    }
+                }
+            }
+        }
+
+    }
+    return executables;
+}
+
 fn search_path(executable: &str) -> Option<PathBuf> {
 
-    let path = env::var("PATH").unwrap_or_default();
+    let path: String = env::var("PATH").unwrap_or_default();
 
     for mut dir in env::split_paths(&path) {
         dir.push(executable);
