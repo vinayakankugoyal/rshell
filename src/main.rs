@@ -97,7 +97,17 @@ fn main() -> io::Result<()> {
                         }
                     }
                 },
-
+                KeyCode::Tab => {
+                    let builtins = vec!["echo", "exit", "type", "pwd", "cd", "history"];
+                    for b in builtins {
+                        if b.starts_with(&command) {
+                            command = b.to_string() + " ";
+                            print!("\r\x1b[K");
+                            print!("$ {}", command);
+                            io::stdout().flush()?;
+                        }
+                    }
+                },
 
                 _ => {},
 
