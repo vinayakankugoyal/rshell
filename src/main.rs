@@ -18,6 +18,8 @@ fn main() -> io::Result<()> {
     let mut history_append_idx: Option<usize> = None;
     let mut command = String::new();
 
+    load_history(&mut history);
+
     enable_raw_mode()?;
 
     print!("$ ");
@@ -345,6 +347,22 @@ fn handle_command(command: String, history: &mut Vec<String>, history_idx: &mut 
                     }
                 },
             }
+}
+
+fn load_history(history: &mut Vec<String>) {
+    let hist_file: String = env::var("HISTFILE").unwrap_or_default();
+
+    if let Ok(file )= File::open(hist_file) {
+        let file_reader = BufReader::new(file);
+        for line in file_reader.lines() {
+            let line = line.unwrap_or_default();
+            if line.is_empty() {
+                break;
+            }
+                                
+            history.push(line);
+        }
+    }
 }
 
 fn known_executables() -> Vec<String> {
