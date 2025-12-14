@@ -15,10 +15,10 @@ fn main() -> io::Result<()> {
 
     let mut hidx: Option<usize> = None;
     let mut history: Vec<String> = Vec::new();
-    let mut history_append_idx: Option<usize> = None;
     let mut command = String::new();
 
     load_history(&mut history);
+    let mut history_append_idx: Option<usize> = Some(history.len());
 
     enable_raw_mode()?;
 
@@ -178,7 +178,7 @@ fn handle_command(command: String, history: &mut Vec<String>, history_idx: &mut 
 
             match parts[0] {
                 "exit" => {
-                    save_history(history);
+                    save_history(history, history_idx);
                     disable_raw_mode().unwrap();
                     exit(0)
                 },
@@ -369,19 +369,25 @@ fn load_history(history: &mut Vec<String>) {
     }
 }
 
-fn save_history(history: &mut Vec<String>) {
-    match env::var("HISTFILE") {
-        Ok(hist_file) => {
-            if let Ok(file )= OpenOptions::new().append(true).open(hist_file) { 
-                let mut writer = BufWriter::new(file);
-                for h in history.iter() {
-                    writeln!(writer, "{}", h).unwrap();
-                }
-                writer.flush().unwrap();
+fn save_history(history: &mut Vec<String>, history_idx: &mut Option<usize>) {
+    match history_idx {
+        None => {},
+        Some(idx) => {
+            match env::var("HISTFILE") {
+                Ok(hist_file) => {
+                    if let Ok(file )= OpenOptions::new().append(true).open(hist_file) { 
+                        let mut writer = BufWriter::new(file);
+                        for h in &history[*idx..] {
+                            writeln!(writer, "{}", h).unwrap();
+                        }
+                        writer.flush().unwrap();
+                    }
+                },
+                Err(_) => {},
             }
-        },
-        Err(_) => {},
+        }
     }
+    
 }
 
 fn known_executables() -> Vec<String> {
