@@ -1,4 +1,4 @@
-use std::{collections::HashSet, env, fs::File, io::{BufRead, BufReader}, os::unix::fs::PermissionsExt, path::PathBuf, process::{Command, exit}};
+use std::{collections::HashSet, env, fs::File, io::{BufRead, BufReader, BufWriter}, os::unix::fs::PermissionsExt, path::PathBuf, process::{Command, exit}};
 #[allow(unused_imports)]
 use std::io::{self, Write};
 use crossterm::{
@@ -250,17 +250,32 @@ fn handle_command(command: String, history: &mut Vec<String>) {
                             }
                         },
                         3 => {
-                            if let Ok(file )= File::open(parts[2]) {
-                                let file_reader = BufReader::new(file);
-                                for line in file_reader.lines() {
-                                    let line = line.unwrap_or_default();
-                                    if line.is_empty() {
-                                        break;
-                                    }
+                            match parts[1] {
+                                "-r" => {
+                                    if let Ok(file )= File::open(parts[2]) {
+                                        let file_reader = BufReader::new(file);
+                                        for line in file_reader.lines() {
+                                            let line = line.unwrap_or_default();
+                                            if line.is_empty() {
+                                                break;
+                                            }
                                 
-                                    history.push(line);
-                                }
+                                            history.push(line);
+                                        }
+                                    }
+                                },
+                                "-w" => {
+                                    if let Ok(file) = File::create(parts[2]) {
+                                        let mut writer = BufWriter::new(file);
+                                        for h in history.iter() {
+                                            writeln!(writer, "{}", h).unwrap();
+                                        }
+                                        writer.flush().unwrap();
+                                    }
+                                },
+                                _ => {},
                             }
+                            
                         },
                         _ => {
                         },
