@@ -24,12 +24,7 @@ fn main() -> io::Result<()> {
 
         match event {
             Event::Key(KeyEvent { code, ..}) => match code {
-                KeyCode::Char(c) => {
-                    command.push(c);
-                    print!("{}", c);
-                    io::stdout().flush()?;
-                },
-                KeyCode::Enter => {
+                KeyCode::Enter | KeyCode::Char('j') => {
                     print!("\r\n");
                     io::stdout().flush()?;
                     history.push(command.clone());
@@ -39,6 +34,11 @@ fn main() -> io::Result<()> {
                     io::stdout().flush()?;
                     hidx = None;
                 }
+                KeyCode::Char(c) => {
+                    command.push(c);
+                    print!("{}", c);
+                    io::stdout().flush()?;
+                },
                 KeyCode::Backspace => {
                     if !command.is_empty() {
                         command.pop();
