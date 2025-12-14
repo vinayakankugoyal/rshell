@@ -121,6 +121,36 @@ fn main() -> io::Result<()> {
 }
 
 
+fn parse_command_args(input: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut current_arg = String::new();
+    let mut in_quotes = false;
+    let mut chars = input.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => {
+                in_quotes = !in_quotes;
+            }
+            ' ' if !in_quotes => {
+                if !current_arg.is_empty() {
+                    args.push(current_arg.clone());
+                    current_arg.clear();
+                }
+            }
+            _ => {
+                current_arg.push(ch);
+            }
+        }
+    }
+
+    if !current_arg.is_empty() {
+        args.push(current_arg);
+    }
+
+    args
+}
+
 fn handle_command(command: String, history: &mut history::History, autocomplete: &autocomplete::Autocomplete) {
     let trimmed_command: &str = command.trim();
     let parts: Vec<&str> = trimmed_command.split(" ").collect();
@@ -321,32 +351,39 @@ fn process_piped_command(commands: String, history: &mut history::History, autoc
 
     for (idx, command) in cmds.iter().enumerate() {
         let trimmed = command.trim();
-        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+        let parts = parse_command_args(trimmed);
         if parts.is_empty() {
             continue;
         }
 
         let is_last = idx == num_cmds - 1;
-        let is_builtin = matches!(parts[0], "echo" | "pwd" | "type" | "history");
+        let is_builtin = matches!(parts[0].as_str(), "echo" | "pwd" | "type" | "history");
 
         if is_builtin {
             // Handle builtin commands
-            let output = execute_builtin_for_pipe(&parts, history, autocomplete);
+            let parts_refs: Vec<&str> = parts.iter().map(|s| s.as_str()).collect();
+            let output = execute_builtin_for_pipe(&parts_refs, history, autocomplete);
 
             if is_last {
                 io::stdout().write_all(&output).unwrap_or_default();
             } else {
                 // Store output to pass to next command
                 prev_data = Some(output);
+                prev_stdout = None;
             }
         } else {
             // Handle external commands
-            let mut cmd = Command::new(parts[0]);
+            let mut cmd = Command::new(&parts[0]);
             cmd.args(&parts[1..]);
 
+            // Set PATH environment variable
+            if let Ok(path) = env::var("PATH") {
+                cmd.env("PATH", path);
+            }
+
             // Set stdin based on previous command output
-            if let Some(prev) = prev_stdout.take() {
-                cmd.stdin(prev);
+            if let Some(stdout) = prev_stdout.take() {
+                cmd.stdin(Stdio::from(stdout));
             } else if prev_data.is_some() {
                 cmd.stdin(Stdio::piped());
             }
