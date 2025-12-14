@@ -47,15 +47,27 @@ fn main() -> io::Result<()> {
                     }
                 },
                 KeyCode::Up => {
+                    if history.is_empty() {
+                        continue;
+                    }
+
                     if hidx == None {
                         hidx = Some(history.len() - 1);
                     }
 
                     if let Some(val) = hidx {
                         if val < history.len() {
-                            print!("$ {}\r\n", history[val]);
+                            // Clear current line
+                            print!("\r\x1b[K");
+                            // Print prompt and history item
+                            print!("$ {}", history[val]);
                             io::stdout().flush()?;
-                            hidx = Some(val-1);
+                            // Update command to the history item
+                            command = history[val].clone();
+                            // Move to previous history entry if available
+                            if val > 0 {
+                                hidx = Some(val - 1);
+                            }
                         }
                     }
                 }
