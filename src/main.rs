@@ -1,4 +1,4 @@
-use std::{collections::HashSet, env, fs::File, io::{BufRead, BufReader, BufWriter}, os::unix::fs::PermissionsExt, path::PathBuf, process::{Command, exit}};
+use std::{collections::HashSet, env, fs::{File, OpenOptions}, io::{BufRead, BufReader, BufWriter}, os::unix::fs::PermissionsExt, path::PathBuf, process::{Command, exit}};
 #[allow(unused_imports)]
 use std::io::{self, Write};
 use crossterm::{
@@ -15,6 +15,7 @@ fn main() -> io::Result<()> {
 
     let mut hidx: Option<usize> = None;
     let mut history: Vec<String> = Vec::new();
+    let mut history_append_idx: Option<usize> = None;
     let mut command = String::new();
 
     enable_raw_mode()?;
@@ -32,7 +33,7 @@ fn main() -> io::Result<()> {
                     print!("\r\n");
                     io::stdout().flush()?;
                     history.push(command.clone());
-                    handle_command(command.clone(), &mut history);
+                    handle_command(command.clone(), &mut history, &mut history_append_idx);
                     command.clear();
                     print!("\r$ ");
                     io::stdout().flush()?;
@@ -165,7 +166,7 @@ fn main() -> io::Result<()> {
 }
 
 
-fn handle_command(command: String, history: &mut Vec<String>) {
+fn handle_command(command: String, history: &mut Vec<String>, history_idx: &mut Option<usize>) {
     let trimmed_command: &str = command.trim();
                 let parts: Vec<&str> = trimmed_command.split(" ").collect();
                 if parts.len() == 0 {
@@ -273,6 +274,35 @@ fn handle_command(command: String, history: &mut Vec<String>) {
                                         writer.flush().unwrap();
                                     }
                                 },
+                                "-a" => {
+                                    match history_idx {
+                                        None => {
+                                            if let Ok(file )= OpenOptions::new().append(true).open(parts[2]) {  
+                                                let mut writer = BufWriter::new(file);
+                                                for h in &history[..] {
+                                                    writeln!(writer, "{}", h).unwrap();
+                                                }
+                                                writer.flush().unwrap();
+                                                *history_idx = Some(history.len());
+                                            }
+                                        },
+                                        Some(idx) => {
+                                            if history.len() == *idx {
+                                                return;
+                                            }
+                                            if let Ok(file )= OpenOptions::new().append(true).open(parts[2]) {  
+                                                let mut writer = BufWriter::new(file);
+                                                for h in &history[*idx..] {
+                                                    writeln!(writer, "{}", h).unwrap();
+                                                }
+                                                writer.flush().unwrap();
+                                                *history_idx = Some(history.len());
+                                            }
+                                        },
+                                        
+                                    }
+                                    
+                                }
                                 _ => {},
                             }
                             
