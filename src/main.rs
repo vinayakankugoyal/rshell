@@ -315,7 +315,9 @@ fn process_piped_command(commands: String, history: &mut history::History, autoc
 
     let cmds: Vec<&str> = commands.split("|").collect();
     let num_cmds = cmds.len();
-    let mut prev_stdout: Option<Vec<u8>> = None;
+    let mut prev_stdout: Option<std::process::ChildStdout> = None;
+    let mut prev_data: Option<Vec<u8>> = None;
+    let mut children = Vec::new();
 
     for (idx, command) in cmds.iter().enumerate() {
         let trimmed = command.trim();
@@ -330,38 +332,53 @@ fn process_piped_command(commands: String, history: &mut history::History, autoc
         if is_builtin {
             // Handle builtin commands
             let output = execute_builtin_for_pipe(&parts, history, autocomplete);
+
             if is_last {
                 io::stdout().write_all(&output).unwrap_or_default();
             } else {
-                prev_stdout = Some(output);
+                // Store output to pass to next command
+                prev_data = Some(output);
             }
         } else {
             // Handle external commands
             let mut cmd = Command::new(parts[0]);
             cmd.args(&parts[1..]);
 
-            if prev_stdout.is_some() {
+            // Set stdin based on previous command output
+            if let Some(prev) = prev_stdout.take() {
+                cmd.stdin(prev);
+            } else if prev_data.is_some() {
                 cmd.stdin(Stdio::piped());
             }
 
-            cmd.stdout(if is_last { Stdio::inherit() } else { Stdio::piped() });
+            if is_last {
+                cmd.stdout(Stdio::inherit());
+            } else {
+                cmd.stdout(Stdio::piped());
+            }
 
             let mut child = cmd.spawn().expect("failed to spawn command");
 
-            if let Some(input) = prev_stdout.take() {
+            // Write buffered data from builtin to child's stdin
+            if let Some(data) = prev_data.take() {
                 if let Some(mut stdin) = child.stdin.take() {
-                    stdin.write_all(&input).unwrap_or_default();
+                    use std::io::Write;
+                    stdin.write_all(&data).unwrap_or_default();
+                    drop(stdin); // Close stdin so the child knows no more data is coming
                 }
             }
 
-            if is_last {
-                child.wait().unwrap_or_default();
-                prev_stdout = None;
-            } else {
-                let output = child.wait_with_output().expect("failed to wait");
-                prev_stdout = Some(output.stdout);
+            if !is_last {
+                prev_stdout = child.stdout.take();
             }
+
+            children.push(child);
         }
+    }
+
+    // Wait for all children
+    for mut child in children {
+        child.wait().unwrap_or_default();
     }
 
     enable_raw_mode().unwrap();
