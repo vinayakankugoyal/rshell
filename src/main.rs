@@ -46,6 +46,33 @@ fn main() -> io::Result<()> {
                         io::stdout().flush()?;
                     }
                 },
+                KeyCode::Down => {
+                    if history.is_empty() {
+                        continue;
+                    }
+
+                    if hidx == None {
+                        continue;
+                    }
+
+                    if let Some(val) = hidx {
+                        if val < history.len() - 1 {
+                            // Move to next (more recent) history item
+                            print!("\r\x1b[K");
+                            print!("$ {}", history[val + 1]);
+                            io::stdout().flush()?;
+                            command = history[val + 1].clone();
+                            hidx = Some(val + 1);
+                        } else {
+                            // Reached the end of history, clear to empty line
+                            print!("\r\x1b[K");
+                            print!("$ ");
+                            io::stdout().flush()?;
+                            command.clear();
+                            hidx = None;
+                        }
+                    }
+                },
                 KeyCode::Up => {
                     if history.is_empty() {
                         continue;
@@ -57,20 +84,20 @@ fn main() -> io::Result<()> {
 
                     if let Some(val) = hidx {
                         if val < history.len() {
-                            // Clear current line
+                            // Clear current line.
                             print!("\r\x1b[K");
-                            // Print prompt and history item
+                            // Print prompt and history item.
                             print!("$ {}", history[val]);
                             io::stdout().flush()?;
-                            // Update command to the history item
+                            // Update command to the history item.
                             command = history[val].clone();
-                            // Move to previous history entry if available
+                            // Move to previous history entry if available.
                             if val > 0 {
                                 hidx = Some(val - 1);
                             }
                         }
                     }
-                }
+                },
 
 
                 _ => {},
