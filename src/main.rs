@@ -126,7 +126,6 @@ fn parse_command_args(input: &str) -> Vec<String> {
     let mut current_arg = String::new();
     let mut in_quotes = false;
     let mut chars = input.chars().peekable();
-
     while let Some(ch) = chars.next() {
         match ch {
             '"' => {
