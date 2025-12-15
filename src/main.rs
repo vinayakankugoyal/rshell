@@ -15,7 +15,7 @@ fn main() -> io::Result<()> {
 
     let autocomplete = Autocomplete::new();
 
-    let mut found_executables: HashSet<String> = HashSet::new();
+    let mut found_executables: HashSet<String>;
     let mut in_multi_found_view = false;
 
     let mut command = String::new();
