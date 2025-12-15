@@ -298,15 +298,18 @@ fn handle_command(command: String, history: &mut history::History, autocomplete:
                     let mut cmd = Command::new(parts[0].as_str());
 
                     cmd.args(&parts[1..]);
-                    
+
                     if let Ok(path) = env::var("PATH") {
                         cmd.env("PATH", path);
                     }
 
-                    match cmd.output() {
-                        Ok(op) => {
-                            io::stdout().write_all(&op.stdout).unwrap_or_default();
-                            io::stderr().write_all(&op.stderr).unwrap_or_default();
+                    // Inherit stdout/stderr so output streams in real-time
+                    cmd.stdout(Stdio::inherit());
+                    cmd.stderr(Stdio::inherit());
+
+                    match cmd.spawn() {
+                        Ok(mut child) => {
+                            child.wait().unwrap_or_default();
                         },
                         Err(_) => {
                         }
