@@ -129,9 +129,21 @@ fn parse_command_args(input: &str) -> Vec<String> {
     let mut args = Vec::new();
     let mut current_arg = String::new();
     let mut in_quotes_type: Option<char> = None;
+    let mut in_backslash = false;
     let mut chars = adjacent_removed.chars().peekable();
     while let Some(ch) = chars.next() {
         match ch {
+            '\\' => {
+                if in_backslash {
+                    current_arg.push(ch);
+                } else {
+                    in_backslash = true;
+                }
+            },
+            _ if in_backslash => {
+                current_arg.push(ch);
+                in_backslash = false;
+            },
             '"' | '\'' => {
                 match in_quotes_type {
                     None => {
