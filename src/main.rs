@@ -128,7 +128,6 @@ fn parse_command_args(input: &str) -> Vec<String> {
 
     let mut args = Vec::new();
     let mut current_arg = String::new();
-    let mut in_quotes = false;
     let mut in_quotes_type: Option<char> = None;
     let mut chars = adjacent_removed.chars().peekable();
     while let Some(ch) = chars.next() {
