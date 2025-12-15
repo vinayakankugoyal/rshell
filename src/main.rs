@@ -164,9 +164,12 @@ fn parse_command_args(input: &str) -> Vec<String> {
                 match ch {
                     '"' => { state = State::Unquoted; },
                     '\\' => {
-                        if let Some(next_char) = chars.next() {
+                        if let Some(&next_char) = chars.peek() {
                             if next_char == '"' || next_char == '\\' {
+                                chars.next();
                                 current_arg.push(next_char);
+                            } else {
+                                current_arg.push(ch);
                             }
                         } else {
                             current_arg.push(ch);
