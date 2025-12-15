@@ -123,7 +123,8 @@ fn main() -> io::Result<()> {
 
 fn parse_command_args(input: &str) -> Vec<String> {
 
-    let adjacent_removed = input.to_string().replace("''", "");
+    let mut adjacent_removed = input.to_string().replace("''", "");
+    adjacent_removed = adjacent_removed.to_string().replace("\"\"", "");
 
     let mut args = Vec::new();
     let mut current_arg = String::new();
@@ -137,12 +138,6 @@ fn parse_command_args(input: &str) -> Vec<String> {
             },
             '"' => {
                 in_quotes = !in_quotes;
-            },
-            ' ' if !in_single => {
-                if !current_arg.is_empty() {
-                    args.push(current_arg.clone());
-                    current_arg.clear();
-                }
             },
             ' ' if !in_quotes && !in_single => {
                 if !current_arg.is_empty() {
