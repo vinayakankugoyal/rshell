@@ -122,13 +122,9 @@ fn main() -> io::Result<()> {
 
 
 fn parse_command_args(input: &str) -> Vec<String> {
-
-    let mut adjacent_removed = input.to_string().replace("''", "");
-    adjacent_removed = adjacent_removed.to_string().replace("\"\"", "");
-
     let mut args = Vec::new();
     let mut current_arg = String::new();
-    let mut chars = adjacent_removed.chars().peekable();
+    let mut chars = input.chars().peekable();
 
     enum State {
         Unquoted,
@@ -174,6 +170,8 @@ fn parse_command_args(input: &str) -> Vec<String> {
                             if next_char == '"' || next_char == '\\' {
                                 current_arg.push(next_char);
                             }
+                        } else {
+                            current_arg.push(ch);
                         }
                     },
                     _ => { current_arg.push(ch);},
