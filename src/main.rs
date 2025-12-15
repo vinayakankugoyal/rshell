@@ -120,11 +120,10 @@ fn main() -> io::Result<()> {
     }
 }
 
+fn tokenize(input: &str) -> Vec<Vec<String>> {
+    let trimmed = input.trim();
 
-fn parse_command_args(input: &str) -> Vec<String> {
-    let mut args = Vec::new();
-    let mut current_arg = String::new();
-    let mut chars = input.chars().peekable();
+    let mut chars = trimmed.chars().peekable();
 
     enum State {
         Unquoted,
@@ -133,6 +132,9 @@ fn parse_command_args(input: &str) -> Vec<String> {
     }
 
     let mut state = State::Unquoted;
+    let mut args = Vec::new();
+    let mut current_arg = String::new();
+    let mut cmds: Vec<Vec<String>> = Vec::new();
 
     while let Some(ch) = chars.next() {
         match state {
@@ -150,7 +152,17 @@ fn parse_command_args(input: &str) -> Vec<String> {
                             args.push(current_arg.clone());
                             current_arg.clear();
                         }
-                    }
+                    },
+                    '|' => {
+                        if !current_arg.is_empty() {
+                            args.push(current_arg.clone());
+                            current_arg.clear();
+                        }
+                        if !args.is_empty() {
+                            cmds.push(args.clone());
+                            args.clear();
+                        }
+                    },
                     _ => {current_arg.push(ch);}
                 }
             },
@@ -180,26 +192,22 @@ fn parse_command_args(input: &str) -> Vec<String> {
             }
         }
     }
-
     if !current_arg.is_empty() {
         args.push(current_arg);
+        cmds.push(args);
     }
-
-    args
+    return cmds; 
 }
 
 fn handle_command(command: String, history: &mut history::History, autocomplete: &autocomplete::Autocomplete) {
-    let trimmed_command: &str = command.trim();
-    let parts: Vec<String> = parse_command_args(trimmed_command);
-    if parts.len() == 0 {
+    let cmds = tokenize(&command);
+
+    if cmds.len() > 1 {
+        process_piped_command(cmds, history, autocomplete);
         return;
     }
 
-    if trimmed_command.contains("|") {
-        process_piped_command(trimmed_command.to_string(), history, autocomplete);
-        return;
-    }
-
+    let parts = &cmds[0];
 
     match parts[0].as_str() {
         "exit" => {
@@ -380,28 +388,25 @@ fn execute_builtin_for_pipe(parts: &[&str], history: &mut history::History, auto
     output
 }
 
-fn process_piped_command(commands: String, history: &mut history::History, autocomplete: &autocomplete::Autocomplete) {
+fn process_piped_command(cmds: Vec<Vec<String>>, history: &mut history::History, autocomplete: &autocomplete::Autocomplete) {
     disable_raw_mode().unwrap();
 
-    let cmds: Vec<&str> = commands.split("|").collect();
     let num_cmds = cmds.len();
     let mut prev_stdout: Option<std::process::ChildStdout> = None;
     let mut prev_data: Option<Vec<u8>> = None;
     let mut children = Vec::new();
 
     for (idx, command) in cmds.iter().enumerate() {
-        let trimmed = command.trim();
-        let parts = parse_command_args(trimmed);
-        if parts.is_empty() {
+        if command.is_empty() {
             continue;
         }
 
         let is_last = idx == num_cmds - 1;
-        let is_builtin = matches!(parts[0].as_str(), "echo" | "pwd" | "type" | "history");
+        let is_builtin = matches!(command[0].as_str(), "echo" | "pwd" | "type" | "history");
 
         if is_builtin {
             // Handle builtin commands
-            let parts_refs: Vec<&str> = parts.iter().map(|s| s.as_str()).collect();
+            let parts_refs: Vec<&str> = command.iter().map(|s| s.as_str()).collect();
             let output = execute_builtin_for_pipe(&parts_refs, history, autocomplete);
 
             if is_last {
@@ -413,8 +418,8 @@ fn process_piped_command(commands: String, history: &mut history::History, autoc
             }
         } else {
             // Handle external commands
-            let mut cmd = Command::new(&parts[0]);
-            cmd.args(&parts[1..]);
+            let mut cmd = Command::new(&command[0]);
+            cmd.args(&command[1..]);
 
             // Set PATH environment variable
             if let Ok(path) = env::var("PATH") {
