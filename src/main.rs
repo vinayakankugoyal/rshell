@@ -1,7 +1,7 @@
 mod history;
 mod autocomplete;
 
-use std::{collections::HashSet, env, process::{Command, Stdio, exit}};
+use std::{collections::HashSet, env, os::macos::raw::stat, process::{Command, Stdio, exit}};
 #[allow(unused_imports)]
 use std::io::{self, Write};
 use crossterm::{
@@ -128,45 +128,50 @@ fn parse_command_args(input: &str) -> Vec<String> {
 
     let mut args = Vec::new();
     let mut current_arg = String::new();
-    let mut in_quotes_type: Option<char> = None;
-    let mut in_backslash = false;
     let mut chars = adjacent_removed.chars().peekable();
+
+    enum State {
+        Unquoted,
+        Single,
+        Double
+    }
+
+    let mut state = State::Unquoted;
+
     while let Some(ch) = chars.next() {
-        match ch {
-            '\\' => {
-                if in_backslash {
-                    current_arg.push(ch);
-                } else {
-                    in_backslash = true;
-                }
-            },
-            _ if in_backslash => {
-                current_arg.push(ch);
-                in_backslash = false;
-            },
-            '"' | '\'' => {
-                match in_quotes_type {
-                    None => {
-                        in_quotes_type = Some(ch);
-                    },
-                    Some(prev_quote) => {
-                        if prev_quote == ch {
-                            in_quotes_type = None;
-                        } else {
-                            current_arg.push(ch);
+        match state {
+            State::Unquoted => {
+                match ch {
+                    '\'' => { state = State::Single;},
+                    '"' => { state = State::Double;},
+                    '\\' => {
+                        if let Some(next_char) = chars.next() {
+                            current_arg.push(next_char);
                         }
+                    }
+                    ' ' => {
+                        if !current_arg.is_empty() {
+                            args.push(current_arg.clone());
+                            current_arg.clear();
+                        }
+                    }
+                    _ => {
+                        current_arg.push(ch);
                     }
                 }
             },
-            ' ' if !in_quotes_type.is_some() => {
-                if !current_arg.is_empty() {
-                    args.push(current_arg.clone());
-                    current_arg.clear();
+            State::Single => {
+                match ch {
+                    '\'' => { state = State::Unquoted; },
+                    _ => {current_arg.push(ch);},
                 }
             },
-            _ => {
-                current_arg.push(ch);
-            },
+            State::Double => {
+                match ch {
+                    '"' => { state = State::Unquoted; },
+                    _ => { current_arg.push(ch);},
+                }
+            }
         }
     }
 
