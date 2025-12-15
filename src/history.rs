@@ -32,8 +32,8 @@ impl History {
         }
     }
 
-    pub fn push(&mut self, command: String) {
-        self.history.push(command);
+    pub fn push(&mut self, command: &str) {
+        self.history.push(command.to_string());
     }
 
     pub fn show(&mut self) {

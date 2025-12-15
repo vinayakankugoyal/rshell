@@ -36,8 +36,8 @@ fn main() -> io::Result<()> {
                 KeyCode::Enter | KeyCode::Char('j') => {
                     print!("\r\n");
                     io::stdout().flush()?;
-                    history.push(command.clone());
-                    handle_command(command.clone(), &mut history, &autocomplete);
+                    history.push(&command);
+                    handle_command(&command, &mut history, &autocomplete);
                     command.clear();
                     print!("\r$ ");
                     io::stdout().flush()?;
@@ -78,7 +78,6 @@ fn main() -> io::Result<()> {
                     }
                 },
                 KeyCode::Tab => {
-
                     found_executables = autocomplete.match_command(&command);
 
                     if found_executables.is_empty() {
@@ -88,7 +87,7 @@ fn main() -> io::Result<()> {
                     }
 
                     if found_executables.len() == 1 {
-                        let options : Vec<String> = found_executables.iter().cloned().collect();
+                        let options : Vec<&str> = found_executables.iter().map(|s| s.as_str()).collect();
                         command = options.join("") + " ";
                         print!("\r\x1b[K");
                         print!("$ {}", command);
@@ -101,7 +100,7 @@ fn main() -> io::Result<()> {
                             in_multi_found_view = true;
                             continue;
                         } else {
-                            let mut options : Vec<String> = found_executables.iter().cloned().collect();
+                            let mut options : Vec<&str> = found_executables.iter().map(|s| s.as_str()).collect();
                             options.sort();
                             print!("\r\n{}", options.join("  "));
                             print!("\r\n$ {}", command);
@@ -199,7 +198,7 @@ fn tokenize(input: &str) -> Vec<Vec<String>> {
     return cmds; 
 }
 
-fn handle_command(command: String, history: &mut history::History, autocomplete: &autocomplete::Autocomplete) {
+fn handle_command(command: &str, history: &mut history::History, autocomplete: &autocomplete::Autocomplete) {
     let cmds = tokenize(&command);
 
     if cmds.len() > 1 {
