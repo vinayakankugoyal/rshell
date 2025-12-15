@@ -129,17 +129,25 @@ fn parse_command_args(input: &str) -> Vec<String> {
     let mut args = Vec::new();
     let mut current_arg = String::new();
     let mut in_quotes = false;
-    let mut in_single = false;
+    let mut in_quotes_type: Option<char> = None;
     let mut chars = adjacent_removed.chars().peekable();
     while let Some(ch) = chars.next() {
         match ch {
-            '\'' => {
-                in_single = !in_single;
+            '"' | '\'' => {
+                match in_quotes_type {
+                    None => {
+                        in_quotes_type = Some(ch);
+                    },
+                    Some(prev_quote) => {
+                        if prev_quote == ch {
+                            in_quotes_type = None;
+                        } else {
+                            current_arg.push(ch);
+                        }
+                    }
+                }
             },
-            '"' => {
-                in_quotes = !in_quotes;
-            },
-            ' ' if !in_quotes && !in_single => {
+            ' ' if !in_quotes_type.is_some() => {
                 if !current_arg.is_empty() {
                     args.push(current_arg.clone());
                     current_arg.clear();
