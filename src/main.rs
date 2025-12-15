@@ -1,7 +1,7 @@
 mod history;
 mod autocomplete;
 
-use std::{collections::HashSet, env, iter::StepBy, os::macos::raw::stat, process::{Command, Stdio, exit}};
+use std::{collections::HashSet, env, process::{Command, Stdio, exit}};
 #[allow(unused_imports)]
 use std::io::{self, Write};
 use crossterm::{
