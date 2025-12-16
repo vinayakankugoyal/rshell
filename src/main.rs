@@ -1,5 +1,6 @@
 mod history;
 mod autocomplete;
+mod tokenize;
 
 use std::{collections::HashSet, env, fs, process::{Command, Stdio, exit}};
 #[allow(unused_imports)]
@@ -119,122 +120,6 @@ fn main() -> io::Result<()> {
     }
 }
 
-
-
-
-fn tokenize(input: &str) -> (Vec<Vec<String>>, Option<String>) {
-    let trimmed = input.trim();
-
-    let mut chars = trimmed.chars().peekable();
-
-    enum State {
-        Unquoted,
-        Single,
-        Double,
-        Redirection
-    }
-
-    let mut state = State::Unquoted;
-    let mut args = Vec::new();
-    let mut current_arg = String::new();
-    let mut cmds: Vec<Vec<String>> = Vec::new();
-    let mut output_file: Option<String> = None;
-
-    while let Some(ch) = chars.next() {
-        match state {
-            State::Unquoted => {
-                match ch {
-                    // TODO - JANKY make this better.
-                    '1' => {
-                        if current_arg.is_empty() {
-                            if let Some(&next_ch) = chars.peek() {
-                                if next_ch != '>' {
-                                    current_arg.push(ch);
-                                }
-                            }
-                        } else {
-                            current_arg.push(ch);
-                        } 
-                    },
-                    '>' => {
-                        state = State::Redirection;
-                        if !current_arg.is_empty() {
-                            args.push(current_arg.clone());
-                            current_arg.clear();
-                        }
-                        if !args.is_empty() {
-                            cmds.push(args.clone());
-                            args.clear();
-                        }
-                    },
-                    '\'' => { state = State::Single;},
-                    '"' => { state = State::Double;},
-                    '\\' => {
-                        if let Some(next_char) = chars.next() {
-                            current_arg.push(next_char);
-                        }
-                    }
-                    ' ' => {
-                        if !current_arg.is_empty() {
-                            args.push(current_arg.clone());
-                            current_arg.clear();
-                        }
-                    },
-                    '|' => {
-                        if !current_arg.is_empty() {
-                            args.push(current_arg.clone());
-                            current_arg.clear();
-                        }
-                        if !args.is_empty() {
-                            cmds.push(args.clone());
-                            args.clear();
-                        }
-                    },
-                    _ => {current_arg.push(ch);}
-                }
-            },
-            State::Single => {
-                match ch {
-                    '\'' => { state = State::Unquoted; },
-                    _ => {current_arg.push(ch);},
-                }
-            },
-            State::Double => {
-                match ch {
-                    '"' => { state = State::Unquoted; },
-                    '\\' => {
-                        if let Some(&next_char) = chars.peek() {
-                            if next_char == '"' || next_char == '\\' {
-                                chars.next();
-                                current_arg.push(next_char);
-                            } else {
-                                current_arg.push(ch);
-                            }
-                        } else {
-                            current_arg.push(ch);
-                        }
-                    },
-                    _ => { current_arg.push(ch);},
-                }
-            },
-            State::Redirection => {
-                let mut file = String::new();
-                file.push(ch);
-                while let Some(ch) = chars.next() {
-                    file.push(ch);
-                }
-                output_file = Some(file.trim().to_string());
-                break;
-            }
-        }
-    }
-    if !current_arg.is_empty() {
-        args.push(current_arg);
-        cmds.push(args);
-    }
-    return (cmds, output_file); 
-}
-
 fn execute_builtin(command: &Vec<&str>, history: &mut history::History, autocomplete: &autocomplete::Autocomplete) -> Vec<u8> {
     let mut buf: Vec<u8> = Vec::new();
 
@@ -334,22 +219,20 @@ fn execute_builtin(command: &Vec<&str>, history: &mut history::History, autocomp
 }
 
 fn handle_command(command: &str, history: &mut history::History, autocomplete: &autocomplete::Autocomplete) {
-    let (cmds, out_file) = tokenize(&command);
+    let command_set = tokenize::tokenize(&command);
 
-    process_commands(cmds, &out_file, history, autocomplete);
+    process_commands(&command_set, history, autocomplete);
 }
 
-
-
-fn process_commands(cmds: Vec<Vec<String>>, out_file: &Option<String>, history: &mut history::History, autocomplete: &autocomplete::Autocomplete) {
+fn process_commands(command_set: &tokenize::CommandSet, history: &mut history::History, autocomplete: &autocomplete::Autocomplete) {
     disable_raw_mode().unwrap();
 
-    let num_cmds = cmds.len();
+    let num_cmds = command_set.commands.len();
     let mut prev_stdout: Option<std::process::ChildStdout> = None;
     let mut prev_data: Option<Vec<u8>> = None;
     let mut children: Vec<std::process::Child> = Vec::new();
 
-    for (idx, command) in cmds.iter().enumerate() {
+    for (idx, command) in command_set.commands.iter().enumerate() {
         if command.is_empty() {
             continue;
         }
@@ -368,7 +251,7 @@ fn process_commands(cmds: Vec<Vec<String>>, out_file: &Option<String>, history: 
             let output = execute_builtin(&parts_refs, history, autocomplete);
 
             if is_last {
-                match out_file {
+                match &command_set.stdout {
                     None => {
                         io::stdout().write_all(&output).unwrap_or_default();
                     },
@@ -409,7 +292,7 @@ fn process_commands(cmds: Vec<Vec<String>>, out_file: &Option<String>, history: 
             }
 
             if is_last {
-                match out_file {
+                match &command_set.stdout {
                     None => {
                         cmd.stdout(Stdio::inherit());
                     },
@@ -417,6 +300,23 @@ fn process_commands(cmds: Vec<Vec<String>>, out_file: &Option<String>, history: 
                         match fs::File::create(file) {
                             Ok(f) => {
                                 cmd.stdout(f);
+                            },
+                            Err(_) => {
+                                println!("No such file or directory");
+                                enable_raw_mode().unwrap();
+                                return;
+                            },
+                        }
+                    }
+                }
+                match &command_set.stderr {
+                    None => {
+                        cmd.stderr(Stdio::inherit());
+                    },
+                    Some(file) => {
+                        match fs::File::create(file) {
+                            Ok(f) => {
+                                cmd.stderr(f);
                             },
                             Err(_) => {
                                 println!("No such file or directory");
