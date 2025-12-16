@@ -269,6 +269,20 @@ fn process_commands(command_set: &tokenize::CommandSet, history: &mut history::H
                         }
                     }
                 }
+                match &command_set.stderr {
+                    None => {},
+                    Some(file) => {
+                        match fs::File::create(file) {
+                            Ok(_) => {
+                            },
+                            Err(_) => {
+                                println!("No such file or directory");
+                                enable_raw_mode().unwrap();
+                                return;
+                            },
+                        }
+                    }
+                }
             } else {
                 // Store output to pass to next command
                 prev_data = Some(output);
