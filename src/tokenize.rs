@@ -4,7 +4,9 @@ use std::{iter::Peekable, str::Chars};
 pub struct CommandSet {
     pub commands: Vec<Vec<String>>,
     pub stdout: Option<String>,
+    pub stdout_append: bool,
     pub stderr: Option<String>,
+    pub stderr_append: bool,
 }
 
 
@@ -26,7 +28,10 @@ pub fn tokenize(input: &str) -> CommandSet {
     let mut current_arg = String::new();
     let mut cmds: Vec<Vec<String>> = Vec::new();
     let mut stdout_file: Option<String> = None;
+    let mut stdout_append = false;
     let mut stderr_file: Option<String> = None;
+    let mut stderr_append = false;
+
 
     while let Some(ch) = chars.next() {
         match state {
@@ -134,7 +139,9 @@ pub fn tokenize(input: &str) -> CommandSet {
                     cmds.push(args.clone());
                     args.clear();
                 }
-                stdout_file = Some(tokenize_file(&mut chars));
+                stdout_append = ch == '>';
+                let (file, _) = tokenize_file(&mut chars);
+                stdout_file = Some(file);
                 state = State::Unquoted;
             },
             State::Stderr => {
@@ -146,7 +153,9 @@ pub fn tokenize(input: &str) -> CommandSet {
                     cmds.push(args.clone());
                     args.clear();
                 }
-                stderr_file = Some(tokenize_file(&mut chars));
+                stderr_append = ch == '>';
+                let (file, _) = tokenize_file(&mut chars);
+                stderr_file = Some(file);
                 state = State::Unquoted;
             }
         }
@@ -159,10 +168,24 @@ pub fn tokenize(input: &str) -> CommandSet {
         cmds.push(args.clone());
         args.clear();
     }
-    return CommandSet { commands: cmds, stdout: stdout_file, stderr: stderr_file }; 
+    return CommandSet { 
+        commands: cmds, 
+        stdout: stdout_file, 
+        stdout_append: stdout_append,
+        stderr: stderr_file,
+        stderr_append: stderr_append,
+     }; 
 }
 
-fn tokenize_file(chars :&mut Peekable<Chars>) -> String {
+fn tokenize_file(chars :&mut Peekable<Chars>) -> (String, bool) {
+    let mut append = false;
+    if let Some(&next_ch) = chars.peek() {
+        if next_ch == '>' {
+            append = true;
+            chars.next();
+        }
+    }
+
     let mut current_arg = String::new();
     loop {
         if let Some(&next_ch) = chars.peek() {
@@ -195,7 +218,7 @@ fn tokenize_file(chars :&mut Peekable<Chars>) -> String {
                     }
                     ' ' => {
                         if !current_arg.is_empty() {
-                            return  current_arg;
+                            return  (current_arg, append);
                         }
                     },
                     _ => {current_arg.push(ch);}
@@ -228,5 +251,5 @@ fn tokenize_file(chars :&mut Peekable<Chars>) -> String {
         }
     }
 
-    current_arg
+    (current_arg, append)
 }

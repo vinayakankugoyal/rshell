@@ -2,7 +2,7 @@ mod history;
 mod autocomplete;
 mod tokenize;
 
-use std::{collections::HashSet, env, fs, process::{Command, Stdio, exit}};
+use std::{collections::HashSet, env, fs::{OpenOptions}, process::{Command, Stdio, exit}};
 #[allow(unused_imports)]
 use std::io::{self, Write};
 use crossterm::{
@@ -256,7 +256,7 @@ fn process_commands(command_set: &tokenize::CommandSet, history: &mut history::H
                         io::stdout().write_all(&output).unwrap_or_default();
                     },
                     Some(file) => {
-                        match fs::File::create(file) {
+                        match OpenOptions::new().create(true).append(command_set.stdout_append).write(true).open(file) {
                             Ok(f) => {
                                 let mut writer = io::BufWriter::new(f);
                                 writer.write_all(&output).unwrap_or_default();
@@ -272,7 +272,7 @@ fn process_commands(command_set: &tokenize::CommandSet, history: &mut history::H
                 match &command_set.stderr {
                     None => {},
                     Some(file) => {
-                        match fs::File::create(file) {
+                        match OpenOptions::new().create(true).append(command_set.stderr_append).write(true).open(file) {
                             Ok(_) => {
                             },
                             Err(_) => {
@@ -311,7 +311,7 @@ fn process_commands(command_set: &tokenize::CommandSet, history: &mut history::H
                         cmd.stdout(Stdio::inherit());
                     },
                     Some(file) => {
-                        match fs::File::create(file) {
+                        match OpenOptions::new().create(true).append(command_set.stdout_append).write(true).open(file) {
                             Ok(f) => {
                                 cmd.stdout(f);
                             },
@@ -328,7 +328,7 @@ fn process_commands(command_set: &tokenize::CommandSet, history: &mut history::H
                         cmd.stderr(Stdio::inherit());
                     },
                     Some(file) => {
-                        match fs::File::create(file) {
+                        match OpenOptions::new().create(true).append(command_set.stderr_append).write(true).open(file) {
                             Ok(f) => {
                                 cmd.stderr(f);
                             },
