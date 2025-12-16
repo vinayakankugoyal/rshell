@@ -1,7 +1,7 @@
 mod history;
 mod autocomplete;
 
-use std::{collections::HashSet, env, process::{Command, Stdio, exit}};
+use std::{collections::HashSet, env, fs, process::{Command, Stdio, exit}};
 #[allow(unused_imports)]
 use std::io::{self, Write};
 use crossterm::{
@@ -119,7 +119,10 @@ fn main() -> io::Result<()> {
     }
 }
 
-fn tokenize(input: &str) -> Vec<Vec<String>> {
+
+
+
+fn tokenize(input: &str) -> (Vec<Vec<String>>, Option<String>) {
     let trimmed = input.trim();
 
     let mut chars = trimmed.chars().peekable();
@@ -127,18 +130,42 @@ fn tokenize(input: &str) -> Vec<Vec<String>> {
     enum State {
         Unquoted,
         Single,
-        Double
+        Double,
+        Redirection
     }
 
     let mut state = State::Unquoted;
     let mut args = Vec::new();
     let mut current_arg = String::new();
     let mut cmds: Vec<Vec<String>> = Vec::new();
+    let mut output_file: Option<String> = None;
 
     while let Some(ch) = chars.next() {
         match state {
             State::Unquoted => {
                 match ch {
+                    '1' => {
+                        if current_arg.is_empty() {
+                            if let Some(&next_ch) = chars.peek() {
+                                if next_ch != '>' {
+                                    current_arg.push(ch);
+                                }
+                            }
+                        } else {
+                            current_arg.push(ch);
+                        } 
+                    },
+                    '>' => {
+                        state = State::Redirection;
+                        if !current_arg.is_empty() {
+                            args.push(current_arg.clone());
+                            current_arg.clear();
+                        }
+                        if !args.is_empty() {
+                            cmds.push(args.clone());
+                            args.clear();
+                        }
+                    },
                     '\'' => { state = State::Single;},
                     '"' => { state = State::Double;},
                     '\\' => {
@@ -188,6 +215,15 @@ fn tokenize(input: &str) -> Vec<Vec<String>> {
                     },
                     _ => { current_arg.push(ch);},
                 }
+            },
+            State::Redirection => {
+                let mut file = String::new();
+                file.push(ch);
+                while let Some(ch) = chars.next() {
+                    file.push(ch);
+                }
+                output_file = Some(file.trim().to_string());
+                break;
             }
         }
     }
@@ -195,221 +231,158 @@ fn tokenize(input: &str) -> Vec<Vec<String>> {
         args.push(current_arg);
         cmds.push(args);
     }
-    return cmds; 
+    return (cmds, output_file); 
 }
 
-fn handle_command(command: &str, history: &mut history::History, autocomplete: &autocomplete::Autocomplete) {
-    let cmds = tokenize(&command);
+fn execute_builtin(command: &Vec<&str>, history: &mut history::History, autocomplete: &autocomplete::Autocomplete) -> Vec<u8> {
+    let mut buf: Vec<u8> = Vec::new();
 
-    if cmds.len() > 1 {
-        process_piped_command(cmds, history, autocomplete);
-        return;
+    if command.is_empty() {
+        return buf;
     }
 
-    let parts = &cmds[0];
-
-    match parts[0].as_str() {
+    match command[0] {
         "exit" => {
             history.append();
             disable_raw_mode().unwrap();
-            exit(0)
+            exit(0);
         },
-
         "echo" => {
-            println!("{}", parts[1..].join(" "));
+            writeln!(buf, "{}", command[1..].join(" ")).unwrap_or_default();
         },
-
         "type" => {
-            for item in parts[1..].iter() {
+            for item in command[1..].iter() {
                 match autocomplete.get_path(item) {
-                    None => println!("{}: not found", item),
-
+                    None => {
+                        writeln!(buf, "{}: not found", item).unwrap_or_default();
+                    },
                     Some(path) => {
-                        match path.len() {
-                            0 => println!("{} is a shell builtin", item),
-                            _ => println!("{} is {}", item, path)
+                        if path.is_empty() {
+                            writeln!(buf, "{} is a shell builtin", item).unwrap_or_default();
+                        } else {
+                            writeln!(buf, "{} is {}", item, path).unwrap_or_default();
                         }
                     },
                 }
             }
         },
-
         "pwd" => {
             let pwd = env::current_dir().unwrap_or_default();
-            println!("{}", pwd.display());
+            writeln!(buf, "{}", pwd.display()).unwrap_or_default();
         },
-
         "cd" => {
-            if parts.len() == 2 {
-                let mut path = parts[1].to_string();
-                if parts[1] == "~" {
+            if command.len() == 2 {
+                let mut path = command[1].to_string();
+                if command[1] == "~" {
                         path = env::var("HOME").unwrap_or_default();
                 }
                 match env::set_current_dir(&path) {
                     Ok(_) => {},
                     Err(_) => {
-                        println!("cd: {}: No such file or directory", path);
+                        writeln!(buf, "cd: {}: No such file or directory", path).unwrap_or_default();
                     },
                 }
             } else {
-                println!("incorrect usage of cd");
+                writeln!(buf, "incorrect usage of cd").unwrap_or_default();
             }
         },
-
         "history" => {
-            match parts.len() {
+            match command.len() {
                 1 => {
-                    history.show();
-                    io::stdout().flush().unwrap_or_default();
+                    history.show(&mut buf);
+                    // io::stdout().flush().unwrap_or_default();
                 },
                 2 => {
-                    match parts[1].parse::<usize>() {
+                    match command[1].parse::<usize>() {
                         Ok(val) => {
-                            history.show_n(val);
-                            io::stdout().flush().unwrap_or_default();
+                            history.show_n(val, &mut buf);
+                            // io::stdout().flush().unwrap_or_default();
                         }
                         ,
                         Err(_) => {
-                            print!("incorrect usage of history\r\n");
-                            io::stdout().flush().unwrap_or_default();
+                            write!(buf, "incorrect usage of history\r\n").unwrap_or_default();
+                            // io::stdout().flush().unwrap_or_default();
                         }
                     }
                 },
                 3 => {
-                    match parts[1].as_str() {
+                    match command[1] {
                         "-r" => {
-                            history.read_file(parts[2].as_str());
+                            history.read_file(command[2]);
                         },
                         "-w" => {
-                            history.write_file(parts[2].as_str());
+                            history.write_file(command[2]);
                         },
                         "-a" => {
-                            history.append_file(parts[2].as_str());
+                            history.append_file(command[2]);
                         }
-                        _ => {},
+                        _ => {
+                            write!(buf, "incorrect usage of history\r\n").unwrap_or_default();
+                        },
                     }
                 },
                 _ => {
-                },
-            }
-        },
-
-        _ => {
-            match autocomplete.get_path(parts[0].as_str()) {
-                None => {
-                    println!("{}: command not found", parts[0]);
-                },
-                Some(_) => {
-                    disable_raw_mode().unwrap();
-
-                    let mut cmd = Command::new(parts[0].as_str());
-
-                    cmd.args(&parts[1..]);
-
-                    if let Ok(path) = env::var("PATH") {
-                        cmd.env("PATH", path);
-                    }
-
-                    // Inherit stdout/stderr so output streams in real-time
-                    cmd.stdout(Stdio::inherit());
-                    cmd.stderr(Stdio::inherit());
-
-                    match cmd.spawn() {
-                        Ok(mut child) => {
-                            child.wait().unwrap_or_default();
-                        },
-                        Err(_) => {
-                        }
-                    }
-
-                    enable_raw_mode().unwrap();
-
-                },
-            }
-        },
-    }
-}
-
-
-fn execute_builtin_for_pipe(parts: &[&str], history: &mut history::History, autocomplete: &autocomplete::Autocomplete) -> Vec<u8> {
-    let mut output = Vec::new();
-
-    match parts[0] {
-        "echo" => {
-            let text = format!("{}\n", parts[1..].join(" "));
-            output.extend_from_slice(text.as_bytes());
-        },
-        "pwd" => {
-            let pwd = env::current_dir().unwrap_or_default();
-            let text = format!("{}\n", pwd.display());
-            output.extend_from_slice(text.as_bytes());
-        },
-        "type" => {
-            for item in parts[1..].iter() {
-                match autocomplete.get_path(item) {
-                    None => {
-                        let text = format!("{}: not found\n", item);
-                        output.extend_from_slice(text.as_bytes());
-                    },
-                    Some(path) => {
-                        let text = if path.is_empty() {
-                            format!("{} is a shell builtin\n", item)
-                        } else {
-                            format!("{} is {}\n", item, path)
-                        };
-                        output.extend_from_slice(text.as_bytes());
-                    },
+                    write!(buf, "incorrect usage of history\r\n").unwrap_or_default();
                 }
             }
         },
-        "history" => {
-            match parts.len() {
-                1 => {
-                    history.show();
-                },
-                2 => {
-                    match parts[1].parse::<usize>() {
-                        Ok(val) => {
-                            history.show_n(val);
-                        },
-                        Err(_) => {
-                            let text = "incorrect usage of history\n";
-                            output.extend_from_slice(text.as_bytes());
-                        }
-                    }
-                },
-                _ => {},
-            }
-        },
         _ => {},
-    }
+    } 
 
-    output
+    return buf;
 }
 
-fn process_piped_command(cmds: Vec<Vec<String>>, history: &mut history::History, autocomplete: &autocomplete::Autocomplete) {
+fn handle_command(command: &str, history: &mut history::History, autocomplete: &autocomplete::Autocomplete) {
+    let (cmds, out_file) = tokenize(&command);
+
+    process_commands(cmds, &out_file, history, autocomplete);
+}
+
+
+
+fn process_commands(cmds: Vec<Vec<String>>, out_file: &Option<String>, history: &mut history::History, autocomplete: &autocomplete::Autocomplete) {
     disable_raw_mode().unwrap();
 
     let num_cmds = cmds.len();
     let mut prev_stdout: Option<std::process::ChildStdout> = None;
     let mut prev_data: Option<Vec<u8>> = None;
-    let mut children = Vec::new();
+    let mut children: Vec<std::process::Child> = Vec::new();
 
     for (idx, command) in cmds.iter().enumerate() {
         if command.is_empty() {
             continue;
         }
 
-        let is_last = idx == num_cmds - 1;
-        let is_builtin = matches!(command[0].as_str(), "echo" | "pwd" | "type" | "history");
+        if autocomplete.get_path(command[0].as_str()).is_none() {
+            println!("{}: command not found", command[0]);
+            return;
+        }
 
-        if is_builtin {
+        let is_last = idx == num_cmds - 1;
+
+        if autocomplete.is_builtin(&command[0]) {
             // Handle builtin commands
             let parts_refs: Vec<&str> = command.iter().map(|s| s.as_str()).collect();
-            let output = execute_builtin_for_pipe(&parts_refs, history, autocomplete);
+            let output = execute_builtin(&parts_refs, history, autocomplete);
 
             if is_last {
-                io::stdout().write_all(&output).unwrap_or_default();
+                match out_file {
+                    None => {
+                        io::stdout().write_all(&output).unwrap_or_default();
+                    },
+                    Some(file) => {
+                        match fs::File::create(file) {
+                            Ok(f) => {
+                                let mut writer = io::BufWriter::new(f);
+                                writer.write_all(&output).unwrap_or_default();
+                            },
+                            Err(_) => {
+                                println!("No such file or directory");
+                                return;
+                            },
+                        }
+                    }
+                }
             } else {
                 // Store output to pass to next command
                 prev_data = Some(output);
@@ -433,7 +406,22 @@ fn process_piped_command(cmds: Vec<Vec<String>>, history: &mut history::History,
             }
 
             if is_last {
-                cmd.stdout(Stdio::inherit());
+                match out_file {
+                    None => {
+                        cmd.stdout(Stdio::inherit());
+                    },
+                    Some(file) => {
+                        match fs::File::create(file) {
+                            Ok(f) => {
+                                cmd.stdout(f);
+                            },
+                            Err(_) => {
+                                println!("No such file or directory");
+                                return;
+                            },
+                        }
+                    }
+                }
             } else {
                 cmd.stdout(Stdio::piped());
             }

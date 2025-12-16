@@ -60,4 +60,14 @@ impl Autocomplete {
         }
         return None;
     }
+
+    pub fn is_builtin(&self, command: &str) -> bool {
+        for exec in ["cd", "pwd", "type", "history", "echo", "exit"] {
+            if command == exec {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }

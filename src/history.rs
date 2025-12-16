@@ -36,21 +36,21 @@ impl History {
         self.history.push(command.to_string());
     }
 
-    pub fn show(&mut self) {
+    pub fn show(&mut self, buf: &mut Vec<u8>) {
         for (i, h) in self.history.iter().enumerate() {
-            print!("{} {}\r\n", i, h);
+            write!(buf, "{} {}\r\n", i, h).unwrap_or_default();
         }
     }
 
-    pub fn show_n(&mut self, n: usize) {
+    pub fn show_n(&mut self, n: usize, buf: &mut Vec<u8>) {
         if n > self.history.len() {
             for (i, h) in self.history.iter().enumerate() {
-                print!("{} {}\r\n", i, h);
+                write!(buf, "{} {}\r\n", i, h).unwrap_or_default();
             }
         } else {
             let start_idx = self.history.len() - n;
             for i in start_idx..self.history.len() {
-                print!("{} {}\r\n", i, self.history[i]);
+                write!(buf, "{} {}\r\n", i, self.history[i]).unwrap_or_default();
             }
         }
     }
