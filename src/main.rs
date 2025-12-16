@@ -144,6 +144,7 @@ fn tokenize(input: &str) -> (Vec<Vec<String>>, Option<String>) {
         match state {
             State::Unquoted => {
                 match ch {
+                    // TODO - JANKY make this better.
                     '1' => {
                         if current_arg.is_empty() {
                             if let Some(&next_ch) = chars.peek() {
