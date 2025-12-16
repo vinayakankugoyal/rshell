@@ -41,6 +41,8 @@ pub fn tokenize(input: &str) -> CommandSet {
                                 } else {
                                     state = State::Stderr;
                                 }
+                            } else {
+                                current_arg.push(ch);
                             }
                         } else {
                             current_arg.push(ch);
@@ -54,6 +56,9 @@ pub fn tokenize(input: &str) -> CommandSet {
                                 } else {
                                     state = State::Stdout;
                                 }
+                            }
+                            else {
+                                current_arg.push(ch);
                             }
                         } else {
                             current_arg.push(ch);
