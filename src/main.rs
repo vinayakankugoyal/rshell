@@ -356,6 +356,7 @@ fn process_commands(cmds: Vec<Vec<String>>, out_file: &Option<String>, history: 
 
         if autocomplete.get_path(command[0].as_str()).is_none() {
             println!("{}: command not found", command[0]);
+            enable_raw_mode().unwrap();
             return;
         }
 
@@ -379,6 +380,7 @@ fn process_commands(cmds: Vec<Vec<String>>, out_file: &Option<String>, history: 
                             },
                             Err(_) => {
                                 println!("No such file or directory");
+                                enable_raw_mode().unwrap();
                                 return;
                             },
                         }
@@ -418,6 +420,7 @@ fn process_commands(cmds: Vec<Vec<String>>, out_file: &Option<String>, history: 
                             },
                             Err(_) => {
                                 println!("No such file or directory");
+                                enable_raw_mode().unwrap();
                                 return;
                             },
                         }
