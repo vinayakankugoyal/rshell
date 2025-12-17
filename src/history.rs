@@ -1,4 +1,8 @@
-use std::{env, fs::{File, OpenOptions}, io::{BufRead, BufReader, BufWriter, Write}};
+use std::{
+    env,
+    fs::{File, OpenOptions},
+    io::{BufRead, BufReader, BufWriter, Write},
+};
 
 pub struct History {
     file: Option<String>,
@@ -9,26 +13,36 @@ pub struct History {
 
 impl History {
     pub fn new() -> Self {
-        let mut history : Vec<String> = Vec::new();
+        let mut history: Vec<String> = Vec::new();
         match env::var("HISTFILE") {
             Ok(hist_file) => {
-                if let Ok(file )= File::open(&hist_file) {
+                if let Ok(file) = File::open(&hist_file) {
                     let file_reader = BufReader::new(file);
                     for line in file_reader.lines() {
                         let line = line.unwrap_or_default();
                         if line.is_empty() {
                             break;
                         }
-                                            
+
                         history.push(line);
                     }
                 }
                 let history_length = history.len();
-                return Self {file: Some(hist_file), history: history, append_idx: history_length, arrow_idx: None }
-            },
+                return Self {
+                    file: Some(hist_file),
+                    history: history,
+                    append_idx: history_length,
+                    arrow_idx: None,
+                };
+            }
             Err(_) => {
-                return  Self {file: None, history: history, append_idx: 0, arrow_idx: None }
-            },
+                return Self {
+                    file: None,
+                    history: history,
+                    append_idx: 0,
+                    arrow_idx: None,
+                };
+            }
         }
     }
 
@@ -57,7 +71,9 @@ impl History {
 
     pub fn append(&mut self) {
         match &self.file {
-            None => { return; },
+            None => {
+                return;
+            }
             Some(hist_file) => {
                 if let Ok(file) = OpenOptions::new().append(true).open(&hist_file) {
                     let mut writer = BufWriter::new(file);
@@ -66,7 +82,7 @@ impl History {
                     }
                     writer.flush().unwrap();
                     self.append_idx = self.history.len();
-                } 
+                }
             }
         }
     }
@@ -75,7 +91,7 @@ impl History {
         if self.history.len() == self.append_idx {
             return;
         }
-        if let Ok(file )= OpenOptions::new().append(true).open(file_name) {  
+        if let Ok(file) = OpenOptions::new().append(true).open(file_name) {
             let mut writer = BufWriter::new(file);
             for h in &self.history[self.append_idx..] {
                 writeln!(writer, "{}", h).unwrap();
@@ -86,7 +102,7 @@ impl History {
     }
 
     pub fn read_file(&mut self, file_name: &str) {
-        if let Ok(file )= File::open(file_name) {
+        if let Ok(file) = File::open(file_name) {
             let file_reader = BufReader::new(file);
             for line in file_reader.lines() {
                 let line = line.unwrap_or_default();
@@ -120,13 +136,13 @@ impl History {
                 let command = self.history[idx].clone();
                 self.arrow_idx = Some(idx);
                 return Some(command);
-            },
+            }
             Some(prev_idx) => {
                 if prev_idx > 0 {
                     let idx = prev_idx - 1;
                     self.arrow_idx = Some(idx);
                     let command = self.history[idx].clone();
-                    return  Some(command);
+                    return Some(command);
                 }
             }
         }
@@ -139,7 +155,9 @@ impl History {
         }
 
         match self.arrow_idx {
-            None => {return None;},
+            None => {
+                return None;
+            }
             Some(prev_idx) => {
                 if prev_idx < self.history.len() - 1 {
                     let idx = prev_idx + 1;
@@ -150,7 +168,7 @@ impl History {
                     self.arrow_idx = None;
                     return Some(String::from(""));
                 }
-            },
+            }
         }
     }
 

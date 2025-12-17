@@ -1,6 +1,5 @@
 use std::{iter::Peekable, str::Chars};
 
-
 pub struct CommandSet {
     pub commands: Vec<Vec<String>>,
     pub stdout: Option<String>,
@@ -8,7 +7,6 @@ pub struct CommandSet {
     pub stderr: Option<String>,
     pub stderr_append: bool,
 }
-
 
 pub fn tokenize(input: &str) -> CommandSet {
     let trimmed = input.trim();
@@ -32,7 +30,6 @@ pub fn tokenize(input: &str) -> CommandSet {
     let mut stderr_file: Option<String> = None;
     let mut stderr_append = false;
 
-
     while let Some(ch) = chars.next() {
         match state {
             State::Unquoted => {
@@ -52,7 +49,7 @@ pub fn tokenize(input: &str) -> CommandSet {
                         } else {
                             current_arg.push(ch);
                         }
-                    },
+                    }
                     '1' => {
                         if current_arg.is_empty() {
                             if let Some(&next_ch) = chars.peek() {
@@ -61,14 +58,13 @@ pub fn tokenize(input: &str) -> CommandSet {
                                 } else {
                                     state = State::Stdout;
                                 }
-                            }
-                            else {
+                            } else {
                                 current_arg.push(ch);
                             }
                         } else {
                             current_arg.push(ch);
                         }
-                    },
+                    }
                     '>' => {
                         state = State::Stdout;
                         if !current_arg.is_empty() {
@@ -79,9 +75,13 @@ pub fn tokenize(input: &str) -> CommandSet {
                             cmds.push(args.clone());
                             args.clear();
                         }
-                    },
-                    '\'' => { state = State::Single;},
-                    '"' => { state = State::Double;},
+                    }
+                    '\'' => {
+                        state = State::Single;
+                    }
+                    '"' => {
+                        state = State::Double;
+                    }
                     '\\' => {
                         if let Some(next_char) = chars.next() {
                             current_arg.push(next_char);
@@ -92,7 +92,7 @@ pub fn tokenize(input: &str) -> CommandSet {
                             args.push(current_arg.clone());
                             current_arg.clear();
                         }
-                    },
+                    }
                     '|' => {
                         if !current_arg.is_empty() {
                             args.push(current_arg.clone());
@@ -102,32 +102,38 @@ pub fn tokenize(input: &str) -> CommandSet {
                             cmds.push(args.clone());
                             args.clear();
                         }
-                    },
-                    _ => {current_arg.push(ch);}
+                    }
+                    _ => {
+                        current_arg.push(ch);
+                    }
+                }
+            }
+            State::Single => match ch {
+                '\'' => {
+                    state = State::Unquoted;
+                }
+                _ => {
+                    current_arg.push(ch);
                 }
             },
-            State::Single => {
-                match ch {
-                    '\'' => { state = State::Unquoted; },
-                    _ => {current_arg.push(ch);},
+            State::Double => match ch {
+                '"' => {
+                    state = State::Unquoted;
                 }
-            },
-            State::Double => {
-                match ch {
-                    '"' => { state = State::Unquoted; },
-                    '\\' => {
-                        if let Some(&next_char) = chars.peek() {
-                            if next_char == '"' || next_char == '\\' {
-                                chars.next();
-                                current_arg.push(next_char);
-                            } else {
-                                current_arg.push(ch);
-                            }
+                '\\' => {
+                    if let Some(&next_char) = chars.peek() {
+                        if next_char == '"' || next_char == '\\' {
+                            chars.next();
+                            current_arg.push(next_char);
                         } else {
                             current_arg.push(ch);
                         }
-                    },
-                    _ => { current_arg.push(ch);},
+                    } else {
+                        current_arg.push(ch);
+                    }
+                }
+                _ => {
+                    current_arg.push(ch);
                 }
             },
             State::Stdout => {
@@ -143,7 +149,7 @@ pub fn tokenize(input: &str) -> CommandSet {
                 let (file, _) = tokenize_file(&mut chars);
                 stdout_file = Some(file);
                 state = State::Unquoted;
-            },
+            }
             State::Stderr => {
                 if !current_arg.is_empty() {
                     args.push(current_arg.clone());
@@ -168,16 +174,16 @@ pub fn tokenize(input: &str) -> CommandSet {
         cmds.push(args.clone());
         args.clear();
     }
-    return CommandSet { 
-        commands: cmds, 
-        stdout: stdout_file, 
+    return CommandSet {
+        commands: cmds,
+        stdout: stdout_file,
         stdout_append: stdout_append,
         stderr: stderr_file,
         stderr_append: stderr_append,
-     }; 
+    };
 }
 
-fn tokenize_file(chars :&mut Peekable<Chars>) -> (String, bool) {
+fn tokenize_file(chars: &mut Peekable<Chars>) -> (String, bool) {
     let mut append = false;
     if let Some(&next_ch) = chars.peek() {
         if next_ch == '>' {
@@ -200,54 +206,62 @@ fn tokenize_file(chars :&mut Peekable<Chars>) -> (String, bool) {
     enum State {
         Unquoted,
         Single,
-        Double
+        Double,
     }
 
     let mut state = State::Unquoted;
 
     while let Some(ch) = chars.next() {
         match state {
-            State::Unquoted => {
-                match ch {
-                    '\'' => { state = State::Single;},
-                    '"' => { state = State::Double;},
-                    '\\' => {
-                        if let Some(next_char) = chars.next() {
-                            current_arg.push(next_char);
-                        }
+            State::Unquoted => match ch {
+                '\'' => {
+                    state = State::Single;
+                }
+                '"' => {
+                    state = State::Double;
+                }
+                '\\' => {
+                    if let Some(next_char) = chars.next() {
+                        current_arg.push(next_char);
                     }
-                    ' ' => {
-                        if !current_arg.is_empty() {
-                            return  (current_arg, append);
-                        }
-                    },
-                    _ => {current_arg.push(ch);}
+                }
+                ' ' => {
+                    if !current_arg.is_empty() {
+                        return (current_arg, append);
+                    }
+                }
+                _ => {
+                    current_arg.push(ch);
                 }
             },
-            State::Single => {
-                match ch {
-                    '\'' => { state = State::Unquoted; },
-                    _ => {current_arg.push(ch);},
+            State::Single => match ch {
+                '\'' => {
+                    state = State::Unquoted;
+                }
+                _ => {
+                    current_arg.push(ch);
                 }
             },
-            State::Double => {
-                match ch {
-                    '"' => { state = State::Unquoted; },
-                    '\\' => {
-                        if let Some(&next_char) = chars.peek() {
-                            if next_char == '"' || next_char == '\\' {
-                                chars.next();
-                                current_arg.push(next_char);
-                            } else {
-                                current_arg.push(ch);
-                            }
+            State::Double => match ch {
+                '"' => {
+                    state = State::Unquoted;
+                }
+                '\\' => {
+                    if let Some(&next_char) = chars.peek() {
+                        if next_char == '"' || next_char == '\\' {
+                            chars.next();
+                            current_arg.push(next_char);
                         } else {
                             current_arg.push(ch);
                         }
-                    },
-                    _ => { current_arg.push(ch);},
+                    } else {
+                        current_arg.push(ch);
+                    }
                 }
-            }
+                _ => {
+                    current_arg.push(ch);
+                }
+            },
         }
     }
 

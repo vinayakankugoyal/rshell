@@ -1,25 +1,33 @@
-mod history;
 mod autocomplete;
+mod history;
 mod tokenize;
 
-use std::{collections::HashSet, env, fs::{OpenOptions}, process::{Command, Stdio, exit}};
+use crossterm::{
+    cursor,
+    event::{self, Event, KeyCode, KeyEvent},
+    execute,
+    terminal::{disable_raw_mode, enable_raw_mode},
+};
 #[allow(unused_imports)]
 use std::io::{self, Write};
-use crossterm::{
-    event::{self, Event, KeyCode, KeyEvent},
-    terminal::{disable_raw_mode, enable_raw_mode},
+use std::{
+    collections::HashSet,
+    env,
+    fs::OpenOptions,
+    process::{Command, Stdio, exit},
+    usize,
 };
 
 use crate::{autocomplete::Autocomplete, history::History};
 
 fn main() -> io::Result<()> {
-
     let autocomplete = Autocomplete::new();
 
     let mut found_executables: HashSet<String>;
     let mut in_multi_found_view = false;
 
     let mut command = String::new();
+    let mut command_idx: Option<i32> = None;
 
     let mut history = History::new();
 
@@ -29,52 +37,119 @@ fn main() -> io::Result<()> {
     io::stdout().flush()?;
 
     loop {
-
         let event = event::read()?;
 
         match event {
-            Event::Key(KeyEvent { code, ..}) => match code {
+            Event::Key(KeyEvent { code, .. }) => match code {
                 KeyCode::Enter | KeyCode::Char('j') => {
                     print!("\r\n");
                     io::stdout().flush()?;
                     history.push(&command);
                     handle_command(&command, &mut history, &autocomplete);
                     command.clear();
+                    command_idx = None;
                     print!("\r$ ");
                     io::stdout().flush()?;
                     history.reset_history_arrow();
                 }
-                KeyCode::Char(c) => {
-                    command.push(c);
-                    print!("{}", c);
-                    io::stdout().flush()?;
-                },
-                KeyCode::Backspace => {
-                    if !command.is_empty() {
-                        command.pop();
-                        print!("\x08 \x08");
+                KeyCode::Char(c) => match command_idx {
+                    None => {
+                        command.push(c);
+                        print!("{}", c);
+                        io::stdout().flush()?;
+                    }
+                    Some(idx) => {
+                        command.insert(idx as usize, c);
+                        print!("{}", &command[idx as usize..]);
+                        let chars_printed = command.len() - idx as usize;
+                        execute!(io::stdout(), cursor::MoveLeft((chars_printed - 1) as u16))?;
+                        command_idx = Some(idx + 1);
                         io::stdout().flush()?;
                     }
                 },
-                KeyCode::Down => {
-                    match history.move_down() {
-                        None => {},
-                        Some(historic_command) => {
-                            print!("\r\x1b[K");
-                            print!("$ {}", historic_command);
-                            command = historic_command;
+                KeyCode::Backspace => match command_idx {
+                    None => {
+                        if !command.is_empty() {
+                            command.pop();
+                            print!("\x08 \x08");
+                            io::stdout().flush()?;
+                        }
+                    }
+                    Some(mut idx) => {
+                        if idx <= 0 {
+                            print!("\x07");
+                            io::stdout().flush()?;
+                        } else {
+                            idx = idx - 1;
+                            command.remove(idx as usize);
+                            execute!(io::stdout(), cursor::MoveLeft(1))?;
+                            print!("{} ", &command[idx as usize..]);
+                            let chars_printed = command.len() - idx as usize;
+                            execute!(io::stdout(), cursor::MoveLeft(chars_printed as u16 + 1))?;
+                            command_idx = Some(idx);
                             io::stdout().flush()?;
                         }
                     }
                 },
-                KeyCode::Up => {
-                    match history.move_up() {
-                        None => {},
-                        Some(historic_command) => {
-                            print!("\r\x1b[K");
-                            print!("$ {}", historic_command);
+                KeyCode::Down => match history.move_down() {
+                    None => {}
+                    Some(historic_command) => {
+                        print!("\r\x1b[K");
+                        print!("$ {}", historic_command);
+                        command = historic_command;
+                        io::stdout().flush()?;
+                    }
+                },
+                KeyCode::Up => match history.move_up() {
+                    None => {}
+                    Some(historic_command) => {
+                        print!("\r\x1b[K");
+                        print!("$ {}", historic_command);
+                        io::stdout().flush()?;
+                        command = historic_command;
+                    }
+                },
+                KeyCode::Left => {
+                    if command.is_empty() {
+                        print!("\x07");
+                        io::stdout().flush()?;
+                    } else {
+                        match command_idx {
+                            None => {
+                                let idx = command.len() - 1;
+                                command_idx = Some(idx as i32);
+                                execute!(io::stdout(), cursor::MoveLeft(1))?;
+                            }
+                            Some(mut idx) => {
+                                if idx == 0 {
+                                    print!("\x07");
+                                    io::stdout().flush()?;
+                                } else {
+                                    idx = idx - 1;
+                                    command_idx = Some(idx);
+                                    execute!(io::stdout(), cursor::MoveLeft(1))?;
+                                }
+                            }
+                        }
+                    }
+                },
+                KeyCode::Right => match command_idx {
+                    None => {
+                        print!("\x07");
+                        io::stdout().flush()?;
+                    }
+                    Some(mut idx) => {
+                        if idx >= command.len() as i32 {
+                            print!("\x07");
                             io::stdout().flush()?;
-                            command = historic_command;
+                        } else {
+                            idx = idx + 1;
+                            if idx == command.len() as i32 {
+                                command_idx = None;
+                            } else {
+                                command_idx = Some(idx);
+                            }
+                            execute!(io::stdout(), cursor::MoveRight(1))?;
                         }
                     }
                 },
@@ -88,7 +163,8 @@ fn main() -> io::Result<()> {
                     }
 
                     if found_executables.len() == 1 {
-                        let options : Vec<&str> = found_executables.iter().map(|s| s.as_str()).collect();
+                        let options: Vec<&str> =
+                            found_executables.iter().map(|s| s.as_str()).collect();
                         command = options.join("") + " ";
                         print!("\r\x1b[K");
                         print!("$ {}", command);
@@ -101,7 +177,8 @@ fn main() -> io::Result<()> {
                             in_multi_found_view = true;
                             continue;
                         } else {
-                            let mut options : Vec<&str> = found_executables.iter().map(|s| s.as_str()).collect();
+                            let mut options: Vec<&str> =
+                                found_executables.iter().map(|s| s.as_str()).collect();
                             options.sort();
                             print!("\r\n{}", options.join("  "));
                             print!("\r\n$ {}", command);
@@ -111,16 +188,18 @@ fn main() -> io::Result<()> {
                         }
                     }
                 },
-
                 _ => {},
-
-            }
+            },
             _ => {},
         }
     }
 }
 
-fn execute_builtin(command: &Vec<&str>, history: &mut history::History, autocomplete: &autocomplete::Autocomplete) -> Vec<u8> {
+fn execute_builtin(
+    command: &Vec<&str>,
+    history: &mut history::History,
+    autocomplete: &autocomplete::Autocomplete,
+) -> Vec<u8> {
     let mut buf: Vec<u8> = Vec::new();
 
     if command.is_empty() {
@@ -132,99 +211,105 @@ fn execute_builtin(command: &Vec<&str>, history: &mut history::History, autocomp
             history.append();
             disable_raw_mode().unwrap();
             exit(0);
-        },
+        }
         "echo" => {
             writeln!(buf, "{}", command[1..].join(" ")).unwrap_or_default();
-        },
+        }
         "type" => {
             for item in command[1..].iter() {
                 match autocomplete.get_path(item) {
                     None => {
                         writeln!(buf, "{}: not found", item).unwrap_or_default();
-                    },
+                    }
                     Some(path) => {
                         if path.is_empty() {
                             writeln!(buf, "{} is a shell builtin", item).unwrap_or_default();
                         } else {
                             writeln!(buf, "{} is {}", item, path).unwrap_or_default();
                         }
-                    },
+                    }
                 }
             }
-        },
+        }
         "pwd" => {
             let pwd = env::current_dir().unwrap_or_default();
             writeln!(buf, "{}", pwd.display()).unwrap_or_default();
-        },
+        }
         "cd" => {
             if command.len() == 2 {
                 let mut path = command[1].to_string();
                 if command[1] == "~" {
-                        path = env::var("HOME").unwrap_or_default();
+                    path = env::var("HOME").unwrap_or_default();
                 }
                 match env::set_current_dir(&path) {
-                    Ok(_) => {},
+                    Ok(_) => {}
                     Err(_) => {
-                        writeln!(buf, "cd: {}: No such file or directory", path).unwrap_or_default();
-                    },
+                        writeln!(buf, "cd: {}: No such file or directory", path)
+                            .unwrap_or_default();
+                    }
                 }
             } else {
                 writeln!(buf, "incorrect usage of cd").unwrap_or_default();
             }
-        },
+        }
         "history" => {
             match command.len() {
                 1 => {
                     history.show(&mut buf);
                     // io::stdout().flush().unwrap_or_default();
-                },
+                }
                 2 => {
                     match command[1].parse::<usize>() {
                         Ok(val) => {
                             history.show_n(val, &mut buf);
                             // io::stdout().flush().unwrap_or_default();
                         }
-                        ,
                         Err(_) => {
                             write!(buf, "incorrect usage of history\r\n").unwrap_or_default();
                             // io::stdout().flush().unwrap_or_default();
                         }
                     }
-                },
-                3 => {
-                    match command[1] {
-                        "-r" => {
-                            history.read_file(command[2]);
-                        },
-                        "-w" => {
-                            history.write_file(command[2]);
-                        },
-                        "-a" => {
-                            history.append_file(command[2]);
-                        }
-                        _ => {
-                            write!(buf, "incorrect usage of history\r\n").unwrap_or_default();
-                        },
+                }
+                3 => match command[1] {
+                    "-r" => {
+                        history.read_file(command[2]);
+                    }
+                    "-w" => {
+                        history.write_file(command[2]);
+                    }
+                    "-a" => {
+                        history.append_file(command[2]);
+                    }
+                    _ => {
+                        write!(buf, "incorrect usage of history\r\n").unwrap_or_default();
                     }
                 },
                 _ => {
                     write!(buf, "incorrect usage of history\r\n").unwrap_or_default();
                 }
             }
-        },
-        _ => {},
-    } 
+        }
+        _ => {}
+    }
 
     return buf;
 }
 
-fn handle_command(command: &str, history: &mut history::History, autocomplete: &autocomplete::Autocomplete) {
+fn handle_command(
+    command: &str,
+    history: &mut history::History,
+    autocomplete: &autocomplete::Autocomplete,
+) {
     let command_set = tokenize::tokenize(&command);
 
     process_commands(&command_set, history, autocomplete);
 }
 
-fn process_commands(command_set: &tokenize::CommandSet, history: &mut history::History, autocomplete: &autocomplete::Autocomplete) {
+fn process_commands(
+    command_set: &tokenize::CommandSet,
+    history: &mut history::History,
+    autocomplete: &autocomplete::Autocomplete,
+) {
     disable_raw_mode().unwrap();
 
     let num_cmds = command_set.commands.len();
@@ -254,32 +339,41 @@ fn process_commands(command_set: &tokenize::CommandSet, history: &mut history::H
                 match &command_set.stdout {
                     None => {
                         io::stdout().write_all(&output).unwrap_or_default();
-                    },
+                    }
                     Some(file) => {
-                        match OpenOptions::new().create(true).append(command_set.stdout_append).write(true).open(file) {
+                        match OpenOptions::new()
+                            .create(true)
+                            .append(command_set.stdout_append)
+                            .write(true)
+                            .open(file)
+                        {
                             Ok(f) => {
                                 let mut writer = io::BufWriter::new(f);
                                 writer.write_all(&output).unwrap_or_default();
-                            },
+                            }
                             Err(_) => {
                                 println!("No such file or directory");
                                 enable_raw_mode().unwrap();
                                 return;
-                            },
+                            }
                         }
                     }
                 }
                 match &command_set.stderr {
-                    None => {},
+                    None => {}
                     Some(file) => {
-                        match OpenOptions::new().create(true).append(command_set.stderr_append).write(true).open(file) {
-                            Ok(_) => {
-                            },
+                        match OpenOptions::new()
+                            .create(true)
+                            .append(command_set.stderr_append)
+                            .write(true)
+                            .open(file)
+                        {
+                            Ok(_) => {}
                             Err(_) => {
                                 println!("No such file or directory");
                                 enable_raw_mode().unwrap();
                                 return;
-                            },
+                            }
                         }
                     }
                 }
@@ -309,34 +403,44 @@ fn process_commands(command_set: &tokenize::CommandSet, history: &mut history::H
                 match &command_set.stdout {
                     None => {
                         cmd.stdout(Stdio::inherit());
-                    },
+                    }
                     Some(file) => {
-                        match OpenOptions::new().create(true).append(command_set.stdout_append).write(true).open(file) {
+                        match OpenOptions::new()
+                            .create(true)
+                            .append(command_set.stdout_append)
+                            .write(true)
+                            .open(file)
+                        {
                             Ok(f) => {
                                 cmd.stdout(f);
-                            },
+                            }
                             Err(_) => {
                                 println!("No such file or directory");
                                 enable_raw_mode().unwrap();
                                 return;
-                            },
+                            }
                         }
                     }
                 }
                 match &command_set.stderr {
                     None => {
                         cmd.stderr(Stdio::inherit());
-                    },
+                    }
                     Some(file) => {
-                        match OpenOptions::new().create(true).append(command_set.stderr_append).write(true).open(file) {
+                        match OpenOptions::new()
+                            .create(true)
+                            .append(command_set.stderr_append)
+                            .write(true)
+                            .open(file)
+                        {
                             Ok(f) => {
                                 cmd.stderr(f);
-                            },
+                            }
                             Err(_) => {
                                 println!("No such file or directory");
                                 enable_raw_mode().unwrap();
                                 return;
-                            },
+                            }
                         }
                     }
                 }

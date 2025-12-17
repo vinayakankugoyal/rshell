@@ -1,6 +1,6 @@
 use std::{collections::HashSet, env, os::unix::fs::PermissionsExt};
 pub struct Autocomplete {
-    executables: Vec<(String, String)>
+    executables: Vec<(String, String)>,
 }
 
 impl Autocomplete {
@@ -15,8 +15,8 @@ impl Autocomplete {
             Ok(path) => {
                 for dir in env::split_paths(&path) {
                     if let Ok(entries) = dir.read_dir() {
-                        for entry in entries{
-                            if let Ok(entry) = entry{
+                        for entry in entries {
+                            if let Ok(entry) = entry {
                                 if let Ok(metadata) = entry.metadata() {
                                     if !metadata.is_file() {
                                         continue;
@@ -34,13 +34,14 @@ impl Autocomplete {
                             }
                         }
                     }
-                } 
-            },
-            Err(_) => {},
+                }
+            }
+            Err(_) => {}
         }
-        return Self { executables: executables };
+        return Self {
+            executables: executables,
+        };
     }
-
 
     pub fn match_command(&self, command: &str) -> HashSet<String> {
         let mut found: HashSet<String> = HashSet::new();
