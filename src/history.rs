@@ -172,6 +172,24 @@ impl History {
         }
     }
 
+    pub fn find_match(&mut self, command: &str) -> Option<String> {
+        if self.history.is_empty() {
+            return None;
+        }
+
+        for item in self.history.iter().rev() {
+            if !item.starts_with(command) {
+                continue;
+            }
+            if item.len() <= command.len() {
+                continue;
+            }
+            return  Some(item.clone());
+        }
+
+        return None;
+    }
+
     pub fn reset_history_arrow(&mut self) {
         self.arrow_idx = None;
     }
