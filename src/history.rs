@@ -173,18 +173,14 @@ impl History {
     }
 
     pub fn find_match(&mut self, command: &str) -> Option<String> {
-        if self.history.is_empty() {
+        if self.history.is_empty() || command.is_empty() {
             return None;
         }
 
         for item in self.history.iter().rev() {
-            if !item.starts_with(command) {
-                continue;
+            if item.starts_with(command) && item.len() > command.len() {
+                return Some(item.clone());
             }
-            if item.len() <= command.len() {
-                continue;
-            }
-            return  Some(item.clone());
         }
 
         return None;

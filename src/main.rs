@@ -51,44 +51,56 @@ fn main() -> io::Result<()> {
                     history.reset_history_arrow();
                 }
                 KeyCode::Char(c) => {
-                    print!("\r\x1b[K");
-                    print!("$ {}", command);
-
                     match command_idx {
                         None => {
                             command.push(c);
-                            print!("{}", c);
-                        
+                            print!("\r\x1b[K");
+                            print!("$ {}", command);
+
+                            gray_match = history.find_match(&command);
+
+                            if let Some(matched_command) = &gray_match {
+                                execute!(io::stdout(), SetForegroundColor(Color::Grey))?;
+                                print!("{}", &matched_command[command.len()..matched_command.len()]);
+                                execute!(io::stdout(), ResetColor)?;
+                                execute!(io::stdout(), cursor::MoveLeft((matched_command.len() - command.len()) as u16))?;
+                            }
+
                             io::stdout().flush()?;
-                    }
+                        }
                         Some(idx) => {
                             command.insert(idx as usize, c);
-                            print!("{}", &command[idx as usize..]);
-                            let chars_printed = command.len() - idx as usize;
-                            execute!(io::stdout(), cursor::MoveLeft((chars_printed - 1) as u16))?;
+                            gray_match = None; // Clear old gray match since command changed
+                            print!("\r\x1b[K");
+                            print!("$ {}", command);
+                            // Move cursor to position after inserted character (2 for "$ " + idx + 1)
+                            execute!(io::stdout(), cursor::MoveToColumn((idx + 3) as u16))?;
                             command_idx = Some(idx + 1);
+                            io::stdout().flush()?;
                         }
                     }
-
-                    gray_match = history.find_match(&command);
-
-                    if let Some(matched_command) = &gray_match {
-                        execute!(io::stdout(), SetForegroundColor(Color::Grey))?;
-                        print!("{}", &matched_command[command.len()..matched_command.len()]);
-                        execute!(io::stdout(), ResetColor)?;
-                        execute!(io::stdout(), cursor::MoveLeft((matched_command.len() - command.len()) as u16))?;
-                    }
-                    io::stdout().flush()?;
                 },
                 KeyCode::Backspace => {
-                    print!("\r\x1b[K");
-                    print!("$ {}", command);
-
                     match command_idx {
                         None => {
                             if !command.is_empty() {
                                 command.pop();
-                                print!("\x08 \x08");
+                                print!("\r\x1b[K");
+                                print!("$ {}", command);
+
+                                if !command.is_empty() {
+                                    gray_match = history.find_match(&command);
+
+                                    if let Some(matched_command) = &gray_match {
+                                        execute!(io::stdout(), SetForegroundColor(Color::Grey))?;
+                                        print!("{}", &matched_command[command.len()..matched_command.len()]);
+                                        execute!(io::stdout(), ResetColor)?;
+                                        execute!(io::stdout(), cursor::MoveLeft((matched_command.len() - command.len()) as u16))?;
+                                    }
+                                } else {
+                                    gray_match = None;
+                                }
+
                                 io::stdout().flush()?;
                             }
                         }
@@ -99,10 +111,11 @@ fn main() -> io::Result<()> {
                             } else {
                                 idx = idx - 1;
                                 command.remove(idx as usize);
-                                execute!(io::stdout(), cursor::MoveLeft(1))?;
-                                print!("{} ", &command[idx as usize..]);
-                                let chars_printed = command.len() - idx as usize;
-                                execute!(io::stdout(), cursor::MoveLeft(chars_printed as u16 + 1))?;
+                                gray_match = None; // Clear old gray match since command changed
+                                print!("\r\x1b[K");
+                                print!("$ {}", command);
+                                // Move cursor to position after deletion
+                                execute!(io::stdout(), cursor::MoveToColumn((idx + 2) as u16))?;
                                 command_idx = Some(idx);
                                 io::stdout().flush()?;
                             }
@@ -136,7 +149,11 @@ fn main() -> io::Result<()> {
                             None => {
                                 let idx = command.len() - 1;
                                 command_idx = Some(idx as i32);
-                                execute!(io::stdout(), cursor::MoveLeft(1))?;
+                                gray_match = None;
+                                print!("\r\x1b[K");
+                                print!("$ {}", command);
+                                execute!(io::stdout(), cursor::MoveToColumn((idx + 2) as u16))?;
+                                io::stdout().flush()?;
                             }
                             Some(mut idx) => {
                                 if idx == 0 {
@@ -174,10 +191,23 @@ fn main() -> io::Result<()> {
                             idx = idx + 1;
                             if idx == command.len() as i32 {
                                 command_idx = None;
+                                print!("\r\x1b[K");
+                                print!("$ {}", command);
+
+                                gray_match = history.find_match(&command);
+
+                                if let Some(matched_command) = &gray_match {
+                                    execute!(io::stdout(), SetForegroundColor(Color::Grey))?;
+                                    print!("{}", &matched_command[command.len()..matched_command.len()]);
+                                    execute!(io::stdout(), ResetColor)?;
+                                    execute!(io::stdout(), cursor::MoveLeft((matched_command.len() - command.len()) as u16))?;
+                                }
+
+                                io::stdout().flush()?;
                             } else {
                                 command_idx = Some(idx);
+                                execute!(io::stdout(), cursor::MoveRight(1))?;
                             }
-                            execute!(io::stdout(), cursor::MoveRight(1))?;
                         }
                     }
                 },
