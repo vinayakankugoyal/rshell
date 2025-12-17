@@ -1,35 +1,60 @@
-[![progress-banner](https://backend.codecrafters.io/progress/shell/e0e9d86c-7435-4c36-900b-16b001f1b112)](https://app.codecrafters.io/users/codecrafters-bot?r=2qF)
+# rshell
 
-This is a starting point for Rust solutions to the
-["Build Your Own Shell" Challenge](https://app.codecrafters.io/courses/shell/overview).
+A custom shell implementation written in Rust with modern features.
 
-In this challenge, you'll build your own POSIX compliant shell that's capable of
-interpreting shell commands, running external programs and builtin commands like
-cd, pwd, echo and more. Along the way, you'll learn about shell command parsing,
-REPLs, builtin commands, and more.
+## Features
 
-**Note**: If you're viewing this repo on GitHub, head over to
-[codecrafters.io](https://codecrafters.io) to try the challenge.
+- **Command Execution**: Run external commands and shell builtins
+- **Command History**: Navigate through previous commands with up/down arrows
+- **History Search**: Type to see matching commands from history in gray (press right arrow to accept)
+- **Tab Completion**: Auto-complete commands from your PATH
+- **Cursor Navigation**: Move cursor left/right to edit anywhere in the command line
+- **I/O Redirection**: Support for stdout (`>`, `>>`) and stderr (`2>`, `2>>`) redirection
+- **Piping**: Chain multiple commands together with `|`
 
-# Passing the first stage
+## Builtin Commands
 
-The entry point for your `shell` implementation is in `src/main.rs`. Study and
-uncomment the relevant code, and push your changes to pass the first stage:
+- `exit` - Exit the shell
+- `echo` - Print text to stdout
+- `type` - Display command type and location
+- `pwd` - Print current working directory
+- `cd` - Change directory
+- `history` - View and manage command history
+  - `history` - Show all history
+  - `history N` - Show last N commands
+  - `history -r FILE` - Read history from file
+  - `history -w FILE` - Write history to file
+  - `history -a FILE` - Append history to file
 
-```sh
-git commit -am "pass 1st stage" # any msg
-git push origin master
+## Building
+
+```bash
+cargo build --release
 ```
 
-Time to move on to the next stage!
+## Running
 
-# Stage 2 & beyond
+```bash
+cargo run
+# or after building
+./target/release/rshell
+```
 
-Note: This section is for stages 2 and beyond.
+## Usage Examples
 
-1. Ensure you have `cargo (1.91)` installed locally
-1. Run `./your_program.sh` to run your program, which is implemented in
-   `src/main.rs`. This command compiles your Rust project, so it might be slow
-   the first time you run it. Subsequent runs will be fast.
-1. Commit your changes and run `git push origin master` to submit your solution
-   to CodeCrafters. Test output will be streamed to your terminal.
+```bash
+$ ls -la
+$ echo "Hello World" > output.txt
+$ cat file.txt | grep pattern
+$ history 10
+$ cd ~/projects
+```
+
+## Requirements
+
+- Rust 1.91 or higher
+- Unix-like system (Linux, macOS)
+
+## License
+
+MIT
