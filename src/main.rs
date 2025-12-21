@@ -29,7 +29,7 @@ fn main() -> io::Result<()> {
     let mut history = History::new();
     let mut gray_match: Option<String> = None;
 
-    let prompt = format!("{} $", env::current_dir().unwrap_or_default().display());
+    let mut prompt = format!("{} $", env::current_dir().unwrap_or_default().display());
 
     enable_raw_mode()?;
 
@@ -45,7 +45,7 @@ fn main() -> io::Result<()> {
                     print!("\r\n");
                     io::stdout().flush()?;
                     history.push(&command);
-                    handle_command(&command, &mut history, &autocomplete);
+                    handle_command(&command, &mut history, &autocomplete, &mut prompt);
                     command.clear();
                     command_idx = None;
                     print!("\r{} ", prompt);
@@ -317,6 +317,7 @@ fn execute_builtin(
     command: &Vec<&str>,
     history: &mut history::History,
     autocomplete: &autocomplete::Autocomplete,
+    prompt: &mut String
 ) -> Vec<u8> {
     let mut buf: Vec<u8> = Vec::new();
 
@@ -360,7 +361,9 @@ fn execute_builtin(
                     path = env::var("HOME").unwrap_or_default();
                 }
                 match env::set_current_dir(&path) {
-                    Ok(_) => {}
+                    Ok(_) => {
+                        *prompt = format!("{} $", env::current_dir().unwrap_or_default().display());
+                    }
                     Err(_) => {
                         writeln!(buf, "cd: {}: No such file or directory", path)
                             .unwrap_or_default();
@@ -417,16 +420,18 @@ fn handle_command(
     command: &str,
     history: &mut history::History,
     autocomplete: &autocomplete::Autocomplete,
+    prompt: &mut String,
 ) {
     let command_set = tokenize::tokenize(&command);
 
-    process_commands(&command_set, history, autocomplete);
+    process_commands(&command_set, history, autocomplete, prompt);
 }
 
 fn process_commands(
     command_set: &tokenize::CommandSet,
     history: &mut history::History,
     autocomplete: &autocomplete::Autocomplete,
+    prompt: &mut String,
 ) {
     disable_raw_mode().unwrap();
 
@@ -454,7 +459,7 @@ fn process_commands(
         if autocomplete.is_builtin(&command[0]) {
             // Handle builtin commands
             let parts_refs: Vec<&str> = command.iter().map(|s| s.as_str()).collect();
-            let output = execute_builtin(&parts_refs, history, autocomplete);
+            let output = execute_builtin(&parts_refs, history, autocomplete, prompt);
 
             if is_last {
                 match &command_set.stdout {
