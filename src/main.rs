@@ -29,7 +29,7 @@ fn main() -> io::Result<()> {
     let mut history = History::new();
     let mut gray_match: Option<String> = None;
 
-    let prompt = format!("{}$", env::current_dir().unwrap_or_default().display());
+    let prompt = format!("{} $", env::current_dir().unwrap_or_default().display());
 
     enable_raw_mode()?;
 
