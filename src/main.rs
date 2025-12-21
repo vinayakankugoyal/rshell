@@ -29,9 +29,11 @@ fn main() -> io::Result<()> {
     let mut history = History::new();
     let mut gray_match: Option<String> = None;
 
+    let prompt = format!("{}$", env::current_dir().unwrap_or_default().display());
+
     enable_raw_mode()?;
 
-    print!("$ ");
+    print!("{} ", prompt);
     io::stdout().flush()?;
 
     loop {
@@ -46,7 +48,7 @@ fn main() -> io::Result<()> {
                     handle_command(&command, &mut history, &autocomplete);
                     command.clear();
                     command_idx = None;
-                    print!("\r$ ");
+                    print!("\r{} ", prompt);
                     io::stdout().flush()?;
                     history.reset_history_arrow();
                 }
@@ -55,7 +57,7 @@ fn main() -> io::Result<()> {
                         None => {
                             command.push(c);
                             print!("\r\x1b[K");
-                            print!("$ {}", command);
+                            print!("{} {}", prompt, command);
 
                             gray_match = history.find_match(&command);
 
@@ -80,9 +82,9 @@ fn main() -> io::Result<()> {
                             command.insert(idx as usize, c);
                             gray_match = None; // Clear old gray match since command changed
                             print!("\r\x1b[K");
-                            print!("$ {}", command);
-                            // Move cursor to position after inserted character (2 for "$ " + idx + 1)
-                            execute!(io::stdout(), cursor::MoveToColumn((idx + 3) as u16))?;
+                            print!("{} {}", prompt, command);
+                            // Move cursor to position after inserted character (prompt + space + idx + 2)
+                            execute!(io::stdout(), cursor::MoveToColumn((prompt.len() as i32 + idx + 2) as u16))?;
                             command_idx = Some(idx + 1);
                             io::stdout().flush()?;
                         }
@@ -94,7 +96,7 @@ fn main() -> io::Result<()> {
                             if !command.is_empty() {
                                 command.pop();
                                 print!("\r\x1b[K");
-                                print!("$ {}", command);
+                                print!("{} {}", prompt, command);
 
                                 if !command.is_empty() {
                                     gray_match = history.find_match(&command);
@@ -129,9 +131,9 @@ fn main() -> io::Result<()> {
                                 command.remove(idx as usize);
                                 gray_match = None; // Clear old gray match since command changed
                                 print!("\r\x1b[K");
-                                print!("$ {}", command);
+                                print!("{} {}", prompt, command);
                                 // Move cursor to position after deletion
-                                execute!(io::stdout(), cursor::MoveToColumn((idx + 2) as u16))?;
+                                execute!(io::stdout(), cursor::MoveToColumn((prompt.len() as i32 + idx + 1) as u16))?;
                                 command_idx = Some(idx);
                                 io::stdout().flush()?;
                             }
@@ -142,7 +144,7 @@ fn main() -> io::Result<()> {
                     None => {}
                     Some(historic_command) => {
                         print!("\r\x1b[K");
-                        print!("$ {}", historic_command);
+                        print!("{} {}", prompt, historic_command);
                         command = historic_command;
                         io::stdout().flush()?;
                     }
@@ -151,7 +153,7 @@ fn main() -> io::Result<()> {
                     None => {}
                     Some(historic_command) => {
                         print!("\r\x1b[K");
-                        print!("$ {}", historic_command);
+                        print!("{} {}",prompt, historic_command);
                         io::stdout().flush()?;
                         command = historic_command;
                     }
@@ -167,8 +169,8 @@ fn main() -> io::Result<()> {
                                 command_idx = Some(idx as i32);
                                 gray_match = None;
                                 print!("\r\x1b[K");
-                                print!("$ {}", command);
-                                execute!(io::stdout(), cursor::MoveToColumn((idx + 2) as u16))?;
+                                print!("{} {}", prompt, command);
+                                execute!(io::stdout(), cursor::MoveToColumn((idx + prompt.len() + 1) as u16))?;
                                 io::stdout().flush()?;
                             }
                             Some(mut idx) => {
@@ -193,44 +195,17 @@ fn main() -> io::Result<()> {
                         Some(matched_command) => {
                             command = matched_command.clone();
                             print!("\r\x1b[K");
-                            print!("$ {}", command);
+                            print!("{} {}", prompt, command);
                             io::stdout().flush()?;
                         }
                     },
-                    Some(mut idx) => {
-                        if idx >= command.len() as i32 {
-                            print!("\x07");
-                            io::stdout().flush()?;
+                    Some(idx) => {
+                        if idx >= (command.len() as i32) - 1 {
+                            command_idx = None;
                         } else {
-                            idx = idx + 1;
-                            if idx == command.len() as i32 {
-                                command_idx = None;
-                                print!("\r\x1b[K");
-                                print!("$ {}", command);
-
-                                gray_match = history.find_match(&command);
-
-                                if let Some(matched_command) = &gray_match {
-                                    execute!(io::stdout(), SetForegroundColor(Color::Grey))?;
-                                    print!(
-                                        "{}",
-                                        &matched_command[command.len()..matched_command.len()]
-                                    );
-                                    execute!(io::stdout(), ResetColor)?;
-                                    execute!(
-                                        io::stdout(),
-                                        cursor::MoveLeft(
-                                            (matched_command.len() - command.len()) as u16
-                                        )
-                                    )?;
-                                }
-
-                                io::stdout().flush()?;
-                            } else {
-                                command_idx = Some(idx);
-                                execute!(io::stdout(), cursor::MoveRight(1))?;
-                            }
+                            command_idx = Some(idx + 1);
                         }
+                        execute!(io::stdout(), cursor::MoveRight(1))?;
                     }
                 },
                 KeyCode::Tab => {
@@ -273,7 +248,7 @@ fn main() -> io::Result<()> {
                                         {
                                             command.push_str(&found_prediction);
                                             print!("\r\x1b[K");
-                                            print!("$ {}", command);
+                                            print!("{} {}", prompt, command);
                                             io::stdout().flush()?;
                                             continue;
                                         }
@@ -287,7 +262,7 @@ fn main() -> io::Result<()> {
 
                                             command.push_str(push);
                                             print!("\r\x1b[K");
-                                            print!("$ {}", command);
+                                            print!("{} {}", prompt, command);
                                             io::stdout().flush()?;
                                             continue;
                                         }
@@ -301,7 +276,7 @@ fn main() -> io::Result<()> {
 
                                             command.push_str(push);
                                             print!("\r\x1b[K");
-                                            print!("$ {}", command);
+                                            print!("{} {}", prompt, command);
                                             io::stdout().flush()?;
                                             continue;
                                         }
@@ -311,7 +286,7 @@ fn main() -> io::Result<()> {
                                             .unwrap();
                                         command.push_str(push);
                                         print!("\r\x1b[K");
-                                        print!("$ {}", command);
+                                        print!("{} {}", prompt, command);
                                         io::stdout().flush()?;
                                         continue;
                                     }
@@ -325,7 +300,7 @@ fn main() -> io::Result<()> {
                                     found_executables.iter().map(|s| s.as_str()).collect();
                                 options.sort();
                                 print!("\r\n{}", options.join("  "));
-                                print!("\r\n$ {}", command);
+                                print!("\r\n{} {}", prompt, command);
                                 io::stdout().flush()?;
                             }
                         },

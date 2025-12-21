@@ -1,7 +1,5 @@
 use std::{collections::HashSet, env, os::unix::fs::PermissionsExt, path::Path};
 
-use crossterm::execute;
-
 use crate::tokenize;
 pub struct Autocomplete {
     executables: Vec<(String, String)>,
