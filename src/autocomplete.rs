@@ -45,11 +45,32 @@ impl Autocomplete {
         };
     }
 
-    fn find_nonexecutables_and_dirs(
+    fn longest_common_prefix(&self, strings: &HashSet<String>) -> String {
+        if strings.is_empty() {
+            return String::new();
+        }
+        let mut iter = strings.iter();
+        let mut prefix = iter.next().unwrap().clone();
+        for s in iter {
+            while !s.starts_with(&prefix) {
+                if prefix.is_empty() {
+                    return String::new();
+                }
+                prefix.pop();
+            }
+        }
+        prefix
+    }
+
+    fn find_in_dir<F>(
         &self,
         path: &str,
         prefix: Option<&str>,
-    ) -> Option<HashSet<String>> {
+        filter: F,
+    ) -> Option<HashSet<String>>
+    where
+        F: Fn(&std::fs::Metadata) -> bool,
+    {
         let dir = Path::new(path);
         if !dir.is_dir() {
             return None;
@@ -61,7 +82,7 @@ impl Autocomplete {
             for entry in entries {
                 if let Ok(entry) = entry {
                     if let Ok(metadata) = entry.metadata() {
-                        if metadata.is_dir() || metadata.permissions().mode() & 0o100 == 0 {
+                        if filter(&metadata) {
                             let name = entry.file_name().to_string_lossy().to_string();
 
                             match prefix {
@@ -84,7 +105,27 @@ impl Autocomplete {
             return None;
         }
 
+        if found.len() > 1 {
+            let lcp = self.longest_common_prefix(&found);
+            let prefix_len = prefix.map_or(0, |p| p.len());
+            if lcp.len() > prefix_len {
+                let mut s = HashSet::new();
+                s.insert(lcp);
+                return Some(s);
+            }
+        }
+
         return Some(found);
+    }
+
+    fn find_nonexecutables_and_dirs(
+        &self,
+        path: &str,
+        prefix: Option<&str>,
+    ) -> Option<HashSet<String>> {
+        self.find_in_dir(path, prefix, |m| {
+            m.is_dir() || m.permissions().mode() & 0o100 == 0
+        })
     }
 
     fn find_executables_and_dirs(
@@ -92,41 +133,25 @@ impl Autocomplete {
         path: &str,
         prefix: Option<&str>,
     ) -> Option<HashSet<String>> {
-        let dir = Path::new(path);
-        if !dir.is_dir() {
-            return None;
+        self.find_in_dir(path, prefix, |m| {
+            m.is_dir() || m.permissions().mode() & 0o100 != 0
+        })
+    }
+
+    fn complete_path_helper(&self, part: &str, executable: bool) -> Option<HashSet<String>> {
+        let (dir, prefix_opt) = if part.starts_with("./") {
+            ("./", part.strip_prefix("./"))
+        } else if part.starts_with("/") {
+            ("/", part.strip_prefix("/"))
+        } else {
+            return self.find_nonexecutables_and_dirs("./", Some(part));
+        };
+
+        if executable {
+            return self.find_executables_and_dirs(dir, prefix_opt)
+        } else {
+            return self.find_nonexecutables_and_dirs(dir, prefix_opt)
         }
-
-        let mut found: HashSet<String> = HashSet::new();
-
-        if let Ok(entries) = dir.read_dir() {
-            for entry in entries {
-                if let Ok(entry) = entry {
-                    if let Ok(metadata) = entry.metadata() {
-                        if metadata.is_dir() || metadata.permissions().mode() & 0o100 != 0 {
-                            let name = entry.file_name().to_string_lossy().to_string();
-
-                            match prefix {
-                                None => {
-                                    found.insert(name);
-                                }
-                                Some(p) => {
-                                    if name.starts_with(p) {
-                                        found.insert(name);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if found.is_empty() {
-            return None;
-        }
-
-        return Some(found);
     }
 
     pub fn complete_commandset(
@@ -141,20 +166,8 @@ impl Autocomplete {
                 }
 
                 1 => {
-                    if command[0] == "./" {
-                        return self.find_executables_and_dirs("./", None);
-                    }
-
-                    if command[0] == "/" {
-                        return self.find_executables_and_dirs("/", None);
-                    }
-
-                    if command[0].starts_with("./") {
-                        return self.find_executables_and_dirs("./", command[0].strip_prefix("./"));
-                    }
-
-                    if command[0].starts_with("/") {
-                        return self.find_executables_and_dirs("/", command[0].strip_prefix("/"));
+                    if let Some(res) = self.complete_path_helper(&command[0], true) {
+                        return Some(res);
                     }
 
                     return self.match_command(&command[0]);
@@ -162,29 +175,17 @@ impl Autocomplete {
 
                 _ => {
                     if let Some(last_part) = command.last() {
-                        if last_part == "./" {
-                            return self.find_nonexecutables_and_dirs("./", None);
-                        }
-
-                        if last_part == "/" {
-                            return self.find_nonexecutables_and_dirs("/", None);
-                        }
-
-                        if last_part.starts_with("./") {
-                            return self
-                                .find_nonexecutables_and_dirs("./", last_part.strip_prefix("./"));
-                        }
-
-                        if last_part.starts_with("/") {
-                            return self
-                                .find_nonexecutables_and_dirs("/", last_part.strip_prefix("/"));
-                        }
+                        return self.complete_path_helper(last_part, false);
                     }
 
                     return None;
                 }
             },
         }
+    }
+
+    pub fn complete_space(&self) -> Option<HashSet<String>> {
+        self.find_nonexecutables_and_dirs("./", None)
     }
 
     pub fn match_command(&self, command: &str) -> Option<HashSet<String>> {

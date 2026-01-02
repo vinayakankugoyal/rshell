@@ -216,9 +216,36 @@ fn main() -> io::Result<()> {
                     }
 
                     if command.ends_with(" ") {
-                        io::stdout().write_all(b"\x07")?;
-                        io::stdout().flush()?;
-                        continue;
+                        match autocomplete.complete_space() {
+                            None => {
+                                io::stdout().write_all(b"\x07")?;
+                                io::stdout().flush()?;
+                                continue;
+                            }
+                            Some(found_executables) => match found_executables.len() {
+                                0 => {
+                                    io::stdout().write_all(b"\x07")?;
+                                    io::stdout().flush()?;
+                                    continue;
+                                }
+                                1 => {
+                                    let options: Vec<&str> =
+                                    found_executables.iter().map(|s| s.as_str()).collect();
+
+                                    let found_prediction = options.join("");
+
+                                    command.push_str(&found_prediction);
+                                }
+                                _ => {
+                                    let mut options: Vec<&str> =
+                                    found_executables.iter().map(|s| s.as_str()).collect();
+                                    options.sort();
+                                    print!("\r\n{}", options.join("  "));
+                                    print!("\r\n{} {}", prompt, command);
+                                    io::stdout().flush()?;
+                                }
+                            }
+                        }
                     }
 
                     let command_set = tokenize::tokenize(&command);
