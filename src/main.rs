@@ -4,7 +4,7 @@ mod tokenize;
 
 use crossterm::{
     cursor,
-    event::{self, Event, KeyCode, KeyEvent},
+    event::{self, Event, KeyCode, KeyEvent, KeyModifiers},
     execute,
     style::{Color, ResetColor, SetForegroundColor},
     terminal::{disable_raw_mode, enable_raw_mode},
@@ -40,301 +40,388 @@ fn main() -> io::Result<()> {
         let event = event::read()?;
 
         match event {
-            Event::Key(KeyEvent { code, .. }) => match code {
-                KeyCode::Enter | KeyCode::Char('j') => {
-                    print!("\r\n");
-                    io::stdout().flush()?;
-                    history.push(&command);
-                    handle_command(&command, &mut history, &autocomplete, &mut prompt);
-                    command.clear();
-                    command_idx = None;
-                    print!("\r{} ", prompt);
-                    io::stdout().flush()?;
-                    history.reset_history_arrow();
-                }
-                KeyCode::Char(c) => {
-                    match command_idx {
-                        None => {
-                            command.push(c);
-                            print!("\r\x1b[K");
-                            print!("{} {}", prompt, command);
-
-                            gray_match = history.find_match(&command);
-
-                            if let Some(matched_command) = &gray_match {
-                                execute!(io::stdout(), SetForegroundColor(Color::Grey))?;
-                                print!(
-                                    "{}",
-                                    &matched_command[command.len()..matched_command.len()]
-                                );
-                                execute!(io::stdout(), ResetColor)?;
-                                execute!(
-                                    io::stdout(),
-                                    cursor::MoveLeft(
-                                        (matched_command.len() - command.len()) as u16
-                                    )
-                                )?;
-                            }
-
-                            io::stdout().flush()?;
-                        }
-                        Some(idx) => {
-                            command.insert(idx as usize, c);
-                            gray_match = None; // Clear old gray match since command changed
-                            print!("\r\x1b[K");
-                            print!("{} {}", prompt, command);
-                            // Move cursor to position after inserted character (prompt + space + idx + 2)
-                            execute!(io::stdout(), cursor::MoveToColumn((prompt.len() as i32 + idx + 2) as u16))?;
-                            command_idx = Some(idx + 1);
-                            io::stdout().flush()?;
-                        }
-                    }
-                }
-                KeyCode::Backspace => {
-                    match command_idx {
-                        None => {
-                            if !command.is_empty() {
-                                command.pop();
-                                print!("\r\x1b[K");
-                                print!("{} {}", prompt, command);
-
-                                if !command.is_empty() {
-                                    gray_match = history.find_match(&command);
-
-                                    if let Some(matched_command) = &gray_match {
-                                        execute!(io::stdout(), SetForegroundColor(Color::Grey))?;
-                                        print!(
-                                            "{}",
-                                            &matched_command[command.len()..matched_command.len()]
-                                        );
-                                        execute!(io::stdout(), ResetColor)?;
-                                        execute!(
-                                            io::stdout(),
-                                            cursor::MoveLeft(
-                                                (matched_command.len() - command.len()) as u16
-                                            )
-                                        )?;
-                                    }
-                                } else {
-                                    gray_match = None;
-                                }
-
-                                io::stdout().flush()?;
-                            }
-                        }
-                        Some(mut idx) => {
-                            if idx <= 0 {
-                                print!("\x07");
-                                io::stdout().flush()?;
-                            } else {
-                                idx = idx - 1;
-                                command.remove(idx as usize);
-                                gray_match = None; // Clear old gray match since command changed
-                                print!("\r\x1b[K");
-                                print!("{} {}", prompt, command);
-                                // Move cursor to position after deletion
-                                execute!(io::stdout(), cursor::MoveToColumn((prompt.len() as i32 + idx + 1) as u16))?;
-                                command_idx = Some(idx);
-                                io::stdout().flush()?;
-                            }
-                        }
-                    }
-                }
-                KeyCode::Down => match history.move_down() {
-                    None => {}
-                    Some(historic_command) => {
-                        print!("\r\x1b[K");
-                        print!("{} {}", prompt, historic_command);
-                        command = historic_command;
-                        io::stdout().flush()?;
-                    }
-                },
-                KeyCode::Up => match history.move_up() {
-                    None => {}
-                    Some(historic_command) => {
-                        print!("\r\x1b[K");
-                        print!("{} {}",prompt, historic_command);
-                        io::stdout().flush()?;
-                        command = historic_command;
-                    }
-                },
-                KeyCode::Left => {
-                    if command.is_empty() {
-                        print!("\x07");
-                        io::stdout().flush()?;
-                    } else {
-                        match command_idx {
-                            None => {
-                                let idx = command.len() - 1;
-                                command_idx = Some(idx as i32);
-                                gray_match = None;
-                                print!("\r\x1b[K");
-                                print!("{} {}", prompt, command);
-                                execute!(io::stdout(), cursor::MoveToColumn((idx + prompt.len() + 1) as u16))?;
-                                io::stdout().flush()?;
-                            }
-                            Some(mut idx) => {
-                                if idx == 0 {
+            Event::Key(KeyEvent { code, modifiers, ..}) => {
+                match modifiers {
+                    KeyModifiers::ALT => {
+                        match code {
+                            KeyCode::Left | KeyCode::Char('b') => {
+                                if command.is_empty() {
                                     print!("\x07");
                                     io::stdout().flush()?;
                                 } else {
-                                    idx = idx - 1;
-                                    command_idx = Some(idx);
-                                    execute!(io::stdout(), cursor::MoveLeft(1))?;
+                                    match command_idx {
+                                        None => {
+                                            match command.rfind(" ") {
+                                                None => {
+                                                    command_idx = Some(0);
+                                                    execute!(io::stdout(), cursor::MoveLeft(command.len() as u16))?;
+                                                }
+                                                Some(match_idx) => {
+                                                    let to_move = command.len() - match_idx - 1;
+                                                    command_idx = Some(match_idx as i32 + 1);
+                                                    execute!(io::stdout(), cursor::MoveLeft(to_move as u16))?;
+                                                }
+                                            }
+                                        }
+                                        Some(idx) => {
+                                            if idx == 0 {
+                                                print!("\x07");
+                                                io::stdout().flush()?;
+                                            } else {
+                                                match command[0..(idx as usize - 1)].rfind(" ") {
+                                                    None => {
+                                                        command_idx = Some(0);
+                                                        execute!(io::stdout(), cursor::MoveLeft(idx as u16))?;
+                                                    }
+                                                    Some(match_idx) => {
+                                                        let to_move = idx - match_idx as i32 - 1;
+                                                        command_idx = Some(match_idx as i32 + 1);
+                                                        execute!(io::stdout(), cursor::MoveLeft(to_move as u16))?;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                        }
-                    }
-                }
-                KeyCode::Right => match command_idx {
-                    None => match &gray_match {
-                        None => {
-                            print!("\x07");
-                            io::stdout().flush()?;
-                        }
-                        Some(matched_command) => {
-                            command = matched_command.clone();
-                            print!("\r\x1b[K");
-                            print!("{} {}", prompt, command);
-                            io::stdout().flush()?;
-                        }
-                    },
-                    Some(idx) => {
-                        if idx >= (command.len() as i32) - 1 {
-                            command_idx = None;
-                        } else {
-                            command_idx = Some(idx + 1);
-                        }
-                        execute!(io::stdout(), cursor::MoveRight(1))?;
-                    }
-                },
-                KeyCode::Tab => {
-                    if command_idx.is_some() {
-                        io::stdout().write_all(b"\x07")?;
-                        io::stdout().flush()?;
-                        continue;
-                    }
-
-                    if command.ends_with(" ") {
-                        match autocomplete.complete_space() {
-                            None => {
-                                io::stdout().write_all(b"\x07")?;
-                                io::stdout().flush()?;
-                                continue;
+                            KeyCode::Right | KeyCode::Char('f') => {
+                                if command.is_empty() {
+                                    print!("\x07");
+                                    io::stdout().flush()?;
+                                } else {
+                                    match command_idx {
+                                        None => {
+                                            print!("\x07");
+                                            io::stdout().flush()?;
+                                        }
+                                        Some(idx) => {
+                                            match command[idx as usize..].find(" ") {
+                                                None => {
+                                                    // Move to the end.
+                                                    command_idx = None;
+                                                    let to_move = command.len() - idx as usize;
+                                                    execute!(io::stdout(), cursor::MoveRight(to_move as u16))?;
+                                                }
+                                                Some(match_idx  ) => {
+                                                    let mut to_move = match_idx as i32 + 1;
+                                                    if to_move as usize > command.len() {
+                                                        command_idx = None;
+                                                        to_move = command.len() as i32 - idx;
+                                                    } else {
+                                                        command_idx = Some(idx + to_move);
+                                                    }
+                                                    execute!(io::stdout(), cursor::MoveRight(to_move as u16))?;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                            Some(found_executables) => match found_executables.len() {
-                                0 => {
+                            _ => {}
+                        }
+                    }
+                    KeyModifiers::NONE =>  {
+                        match code {
+                            KeyCode::Enter => {
+                                print!("\r\n");
+                                io::stdout().flush()?;
+                                history.push(&command);
+                                handle_command(&command, &mut history, &autocomplete, &mut prompt);
+                                command.clear();
+                                command_idx = None;
+                                print!("\r{} ", prompt);
+                                io::stdout().flush()?;
+                                history.reset_history_arrow();
+                            }
+                            KeyCode::Char(c) => {
+                                match command_idx {
+                                    None => {
+                                        command.push(c);
+                                        print!("\r\x1b[K");
+                                        print!("{} {}", prompt, command);
+
+                                        gray_match = history.find_match(&command);
+
+                                        if let Some(matched_command) = &gray_match {
+                                            execute!(io::stdout(), SetForegroundColor(Color::Grey))?;
+                                            print!(
+                                                "{}",
+                                                &matched_command[command.len()..matched_command.len()]
+                                            );
+                                            execute!(io::stdout(), ResetColor)?;
+                                            execute!(
+                                                io::stdout(),
+                                                cursor::MoveLeft(
+                                                    (matched_command.len() - command.len()) as u16
+                                                )
+                                            )?;
+                                        }
+
+                                        io::stdout().flush()?;
+                                    }
+                                    Some(idx) => {
+                                        command.insert(idx as usize, c);
+                                        gray_match = None; // Clear old gray match since command changed
+                                        print!("\r\x1b[K");
+                                        print!("{} {}", prompt, command);
+                                        // Move cursor to position after inserted character (prompt + space + idx + 2)
+                                        execute!(io::stdout(), cursor::MoveToColumn((prompt.len() as i32 + idx + 2) as u16))?;
+                                        command_idx = Some(idx + 1);
+                                        io::stdout().flush()?;
+                                    }
+                                }
+                            }
+                            KeyCode::Backspace => {
+                                match command_idx {
+                                    None => {
+                                        if !command.is_empty() {
+                                            command.pop();
+                                            print!("\r\x1b[K");
+                                            print!("{} {}", prompt, command);
+
+                                            if !command.is_empty() {
+                                                gray_match = history.find_match(&command);
+
+                                                if let Some(matched_command) = &gray_match {
+                                                    execute!(io::stdout(), SetForegroundColor(Color::Grey))?;
+                                                    print!(
+                                                        "{}",
+                                                        &matched_command[command.len()..matched_command.len()]
+                                                    );
+                                                    execute!(io::stdout(), ResetColor)?;
+                                                    execute!(
+                                                        io::stdout(),
+                                                        cursor::MoveLeft(
+                                                            (matched_command.len() - command.len()) as u16
+                                                        )
+                                                    )?;
+                                                }
+                                            } else {
+                                                gray_match = None;
+                                            }
+
+                                            io::stdout().flush()?;
+                                        }
+                                    }
+                                    Some(mut idx) => {
+                                        if idx <= 0 {
+                                            print!("\x07");
+                                            io::stdout().flush()?;
+                                        } else {
+                                            idx = idx - 1;
+                                            command.remove(idx as usize);
+                                            gray_match = None; // Clear old gray match since command changed
+                                            print!("\r\x1b[K");
+                                            print!("{} {}", prompt, command);
+                                            // Move cursor to position after deletion
+                                            execute!(io::stdout(), cursor::MoveToColumn((prompt.len() as i32 + idx + 1) as u16))?;
+                                            command_idx = Some(idx);
+                                            io::stdout().flush()?;
+                                        }
+                                    }
+                                }
+                            }
+                            KeyCode::Down => match history.move_down() {
+                                None => {}
+                                Some(historic_command) => {
+                                    print!("\r\x1b[K");
+                                    print!("{} {}", prompt, historic_command);
+                                    command = historic_command;
+                                    io::stdout().flush()?;
+                                }
+                            },
+                            KeyCode::Up => match history.move_up() {
+                                None => {}
+                                Some(historic_command) => {
+                                    print!("\r\x1b[K");
+                                    print!("{} {}",prompt, historic_command);
+                                    io::stdout().flush()?;
+                                    command = historic_command;
+                                }
+                            },
+                            KeyCode::Left => {
+                                if command.is_empty() {
+                                    print!("\x07");
+                                    io::stdout().flush()?;
+                                } else {
+                                    match command_idx {
+                                        None => {
+                                            let idx = command.len() - 1;
+                                            command_idx = Some(idx as i32);
+                                            gray_match = None;
+                                            print!("\r\x1b[K");
+                                            print!("{} {}", prompt, command);
+                                            execute!(io::stdout(), cursor::MoveToColumn((idx + prompt.len() + 1) as u16))?;
+                                            io::stdout().flush()?;
+                                        }
+                                        Some(mut idx) => {
+                                            if idx == 0 {
+                                                print!("\x07");
+                                                io::stdout().flush()?;
+                                            } else {
+                                                idx = idx - 1;
+                                                command_idx = Some(idx);
+                                                execute!(io::stdout(), cursor::MoveLeft(1))?;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            KeyCode::Right => {
+                                match command_idx {
+                                    None => match &gray_match {
+                                        None => {
+                                            print!("\x07");
+                                            io::stdout().flush()?;
+                                        }
+                                        Some(matched_command) => {
+                                            command = matched_command.clone();
+                                            print!("\r\x1b[K");
+                                            print!("{} {}", prompt, command);
+                                            io::stdout().flush()?;
+                                        }
+                                    },
+                                    Some(idx) => {
+                                        if idx >= (command.len() as i32) - 1 {
+                                            command_idx = None;
+                                        } else {
+                                            command_idx = Some(idx + 1);
+                                        }
+                                        execute!(io::stdout(), cursor::MoveRight(1))?;
+                                    }
+                                }
+                            },
+                            KeyCode::Tab => {
+                                if command_idx.is_some() {
                                     io::stdout().write_all(b"\x07")?;
                                     io::stdout().flush()?;
                                     continue;
                                 }
-                                1 => {
-                                    let options: Vec<&str> =
-                                    found_executables.iter().map(|s| s.as_str()).collect();
 
-                                    let found_prediction = options.join("");
+                                if command.ends_with(" ") {
+                                    match autocomplete.complete_space() {
+                                        None => {
+                                            io::stdout().write_all(b"\x07")?;
+                                            io::stdout().flush()?;
+                                            continue;
+                                        }
+                                        Some(found_executables) => match found_executables.len() {
+                                            0 => {
+                                                io::stdout().write_all(b"\x07")?;
+                                                io::stdout().flush()?;
+                                                continue;
+                                            }
+                                            1 => {
+                                                let options: Vec<&str> =
+                                                found_executables.iter().map(|s| s.as_str()).collect();
 
-                                    command.push_str(&found_prediction);
+                                                let found_prediction = options.join("");
+
+                                                command.push_str(&found_prediction);
+                                            }
+                                            _ => {
+                                                let mut options: Vec<&str> =
+                                                found_executables.iter().map(|s| s.as_str()).collect();
+                                                options.sort();
+                                                print!("\r\n{}", options.join("  "));
+                                                print!("\r\n{} {}", prompt, command);
+                                                io::stdout().flush()?;
+                                            }
+                                        }
+                                    }
                                 }
-                                _ => {
-                                    let mut options: Vec<&str> =
-                                    found_executables.iter().map(|s| s.as_str()).collect();
-                                    options.sort();
-                                    print!("\r\n{}", options.join("  "));
-                                    print!("\r\n{} {}", prompt, command);
-                                    io::stdout().flush()?;
-                                }
-                            }
-                        }
-                    }
 
-                    let command_set = tokenize::tokenize(&command);
+                                let command_set = tokenize::tokenize(&command);
 
-                    match autocomplete.complete_commandset(&command_set) {
-                        None => {
-                            io::stdout().write_all(b"\x07")?;
-                            io::stdout().flush()?;
-                            continue;
-                        }
-                        Some(found_executables) => match found_executables.len() {
-                            0 => {
-                                io::stdout().write_all(b"\x07")?;
-                                io::stdout().flush()?;
-                                continue;
-                            }
-                            1 => {
-                                let options: Vec<&str> =
-                                    found_executables.iter().map(|s| s.as_str()).collect();
-
-                                let found_prediction = options.join("");
-
-                                if let Some(last_commad) = command_set.commands.last() {
-                                    if let Some(last_comand_last_part) = last_commad.last() {
-                                        if last_comand_last_part == "./"
-                                            || last_comand_last_part == "/"
-                                        {
-                                            command.push_str(&found_prediction);
-                                            print!("\r\x1b[K");
-                                            print!("{} {}", prompt, command);
-                                            io::stdout().flush()?;
-                                            continue;
-                                        }
-
-                                        if last_comand_last_part.starts_with("./") {
-                                            let typed_thing =
-                                                last_comand_last_part.strip_prefix("./").unwrap();
-
-                                            let push =
-                                                found_prediction.strip_prefix(typed_thing).unwrap();
-
-                                            command.push_str(push);
-                                            print!("\r\x1b[K");
-                                            print!("{} {}", prompt, command);
-                                            io::stdout().flush()?;
-                                            continue;
-                                        }
-
-                                        if last_comand_last_part.starts_with("/") {
-                                            let typed_thing =
-                                                last_comand_last_part.strip_prefix("/").unwrap();
-
-                                            let push =
-                                                found_prediction.strip_prefix(typed_thing).unwrap();
-
-                                            command.push_str(push);
-                                            print!("\r\x1b[K");
-                                            print!("{} {}", prompt, command);
-                                            io::stdout().flush()?;
-                                            continue;
-                                        }
-
-                                        let push = found_prediction
-                                            .strip_prefix(last_comand_last_part)
-                                            .unwrap();
-                                        command.push_str(push);
-                                        print!("\r\x1b[K");
-                                        print!("{} {}", prompt, command);
+                                match autocomplete.complete_commandset(&command_set) {
+                                    None => {
+                                        io::stdout().write_all(b"\x07")?;
                                         io::stdout().flush()?;
                                         continue;
                                     }
-                                    let options: Vec<&str> =
-                                        found_executables.iter().map(|s| s.as_str()).collect();
-                                    command.push_str(&options.join(""));
+                                    Some(found_executables) => match found_executables.len() {
+                                        0 => {
+                                            io::stdout().write_all(b"\x07")?;
+                                            io::stdout().flush()?;
+                                            continue;
+                                        }
+                                        1 => {
+                                            let options: Vec<&str> =
+                                                found_executables.iter().map(|s| s.as_str()).collect();
+
+                                            let found_prediction = options.join("");
+
+                                            if let Some(last_commad) = command_set.commands.last() {
+                                                if let Some(last_comand_last_part) = last_commad.last() {
+                                                    if last_comand_last_part == "./"
+                                                        || last_comand_last_part == "/"
+                                                    {
+                                                        command.push_str(&found_prediction);
+                                                        print!("\r\x1b[K");
+                                                        print!("{} {}", prompt, command);
+                                                        io::stdout().flush()?;
+                                                        continue;
+                                                    }
+
+                                                    if last_comand_last_part.starts_with("./") {
+                                                        let typed_thing =
+                                                            last_comand_last_part.strip_prefix("./").unwrap();
+
+                                                        let push =
+                                                            found_prediction.strip_prefix(typed_thing).unwrap();
+
+                                                        command.push_str(push);
+                                                        print!("\r\x1b[K");
+                                                        print!("{} {}", prompt, command);
+                                                        io::stdout().flush()?;
+                                                        continue;
+                                                    }
+
+                                                    if last_comand_last_part.starts_with("/") {
+                                                        let typed_thing =
+                                                            last_comand_last_part.strip_prefix("/").unwrap();
+
+                                                        let push =
+                                                            found_prediction.strip_prefix(typed_thing).unwrap();
+
+                                                        command.push_str(push);
+                                                        print!("\r\x1b[K");
+                                                        print!("{} {}", prompt, command);
+                                                        io::stdout().flush()?;
+                                                        continue;
+                                                    }
+
+                                                    let push = found_prediction
+                                                        .strip_prefix(last_comand_last_part)
+                                                        .unwrap();
+                                                    command.push_str(push);
+                                                    print!("\r\x1b[K");
+                                                    print!("{} {}", prompt, command);
+                                                    io::stdout().flush()?;
+                                                    continue;
+                                                }
+                                                let options: Vec<&str> =
+                                                    found_executables.iter().map(|s| s.as_str()).collect();
+                                                command.push_str(&options.join(""));
+                                            }
+                                        }
+                                        _ => {
+                                            let mut options: Vec<&str> =
+                                                found_executables.iter().map(|s| s.as_str()).collect();
+                                            options.sort();
+                                            print!("\r\n{}", options.join("  "));
+                                            print!("\r\n{} {}", prompt, command);
+                                            io::stdout().flush()?;
+                                        }
+                                    },
                                 }
                             }
-                            _ => {
-                                let mut options: Vec<&str> =
-                                    found_executables.iter().map(|s| s.as_str()).collect();
-                                options.sort();
-                                print!("\r\n{}", options.join("  "));
-                                print!("\r\n{} {}", prompt, command);
-                                io::stdout().flush()?;
-                            }
-                        },
+                            _ => {}
+                        }
                     }
-                }
-                _ => {}
-            },
+                    _ => {}
+                } 
+            }
             _ => {}
         }
     }
