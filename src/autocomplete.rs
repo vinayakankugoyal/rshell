@@ -180,13 +180,13 @@ impl Autocomplete {
         return Some(found);
     }
 
-    fn find_nonexecutables_and_dirs(
+    fn find_all(
         &self,
         path: &str,
         prefix: Option<&str>,
     ) -> Option<HashSet<String>> {
-        self.find_in_dir(path, prefix, |m| {
-            m.is_dir() || m.permissions().mode() & 0o100 == 0
+        self.find_in_dir(path, prefix, |_| {
+            true
         })
     }
 
@@ -238,7 +238,7 @@ impl Autocomplete {
                 }
             }
         } else {
-            match self.find_nonexecutables_and_dirs(dir, prefix_opt) {
+            match self.find_all(dir, prefix_opt) {
                 None => {
                     let mut part_copy = part.to_string();
                     if !part_copy.starts_with("./") && !part_copy.starts_with("/") {
@@ -248,7 +248,7 @@ impl Autocomplete {
                     let match_idx = part_copy.rfind("/")?;
                     let dir_path = &part_copy[0..match_idx];
                     let prefix = &part_copy[match_idx+1..];
-                    return self.find_nonexecutables_and_dirs(dir_path, Some(prefix));
+                    return self.find_all(dir_path, Some(prefix));
                 }
                 Some(res) => {
                     if res.len() == 1 && res.contains(prefix_opt.unwrap_or_default()) {
@@ -260,7 +260,7 @@ impl Autocomplete {
                         let match_idx = part_copy.rfind("/")?;
                         let dir_path = &part_copy[0..match_idx];
                         let prefix = &part_copy[match_idx+1..];
-                        return self.find_nonexecutables_and_dirs(dir_path, Some(prefix));
+                        return self.find_all(dir_path, Some(prefix));
                     }
                     return  Some(res);
                 }
@@ -299,7 +299,7 @@ impl Autocomplete {
     }
 
     pub fn complete_space(&self) -> Option<HashSet<String>> {
-        self.find_nonexecutables_and_dirs("./", None)
+        self.find_all("./", None)
     }
 
     fn match_command(&self, command: &str) -> Option<HashSet<String>> {
