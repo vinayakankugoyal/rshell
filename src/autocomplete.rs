@@ -11,7 +11,7 @@ impl Autocomplete {
     pub fn new() -> Self {
         let mut res = Self {
             executables: Vec::new(),
-            builtins: ["cd", "pwd", "type", "history", "echo", "exit", "showpath", "addpath"].iter().map(|x| x.to_string()).collect::<Vec<String>>(),
+            builtins: ["cd", "pwd", "type", "history", "echo", "exit", "path"].iter().map(|x| x.to_string()).collect::<Vec<String>>(),
         };
 
         res.sync_executables();
@@ -69,6 +69,42 @@ impl Autocomplete {
         let path = env::var("PATH").unwrap_or_default();
         for dir in env::split_paths(&path) {
             writeln!(buf, "{}", dir.as_os_str().to_string_lossy()).unwrap_or_default();
+        }
+    }
+
+    pub fn removepaths(&mut self, buf: &mut Vec<u8>, paths: &[&str]) {
+        let current_path = env::var("PATH").unwrap_or_default();
+        let mut current_paths = env::split_paths(&current_path).collect::<Vec<_>>();
+        for p in paths {
+            current_paths.retain(|x| *x != PathBuf::from(p));
+        }
+        match env::join_paths(current_paths) {
+            Ok(newpath) => {
+                unsafe {
+                    env::set_var("PATH", newpath);
+                }
+                self.sync_executables();
+            },
+            Err(e) => {
+                writeln!(buf, "failed to add to PATH: {}", e).unwrap_or_default();
+            }
+        }
+    }
+
+    pub fn pushpath(&mut self, buf: &mut Vec<u8>, path: &str) {
+        let current_path = env::var("PATH").unwrap_or_default();
+        let mut current_paths = env::split_paths(&current_path).collect::<Vec<_>>();
+        current_paths.insert(0, PathBuf::from(path));
+        match env::join_paths(current_paths) {
+            Ok(newpath) => {
+                unsafe {
+                    env::set_var("PATH", newpath);
+                }
+                self.sync_executables();
+            },
+            Err(e) => {
+                writeln!(buf, "failed to add to PATH: {}", e).unwrap_or_default();
+            }
         }
     }
 

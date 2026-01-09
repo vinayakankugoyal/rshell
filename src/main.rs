@@ -603,17 +603,35 @@ fn execute_builtin(
                 }
             }
         }
-        "showpath" => {
-            autocomplete.showpath(&mut buf);
+        "path" => {
+            match command.len() {
+                1 => {
+                    autocomplete.showpath(&mut buf);
+                }
+                2 => {
+                    writeln!(buf, "incorrect usage").unwrap_or_default();
+                }
+                _ => {
+                    match command[1] {
+                        "-a" => {
+                            autocomplete.addpaths(&mut buf, &command[2..]);
+                        }
+                        "-p" => {
+                            for p in &command[2..] {
+                                autocomplete.pushpath(&mut buf, p);
+                            }
+                        }
+                        "-r" => {
+                            autocomplete.removepaths(&mut buf, &command[2..]);
+                        }
+                        _ => {
+                            writeln!(buf, "incorrect usage").unwrap_or_default();
+                        }
+                    } 
+                }
+            }
+            
         }
-        "addpath" => match command.len() {
-            1 => {
-                writeln!(buf, "incorrect usage").unwrap_or_default();
-            }
-            _ => {
-                autocomplete.addpaths(&mut buf, &command[1..]);
-            }
-        },
         _ => {}
     }
 
