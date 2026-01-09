@@ -1,16 +1,28 @@
-use std::{collections::HashSet, env, os::unix::fs::PermissionsExt, path::Path};
+use std::io::Write;
+use std::{collections::HashSet, env, os::unix::fs::PermissionsExt, path::Path, path::PathBuf};
 
 use crate::tokenize;
 pub struct Autocomplete {
     executables: Vec<(String, String)>,
+    builtins: Vec<String>,
 }
 
 impl Autocomplete {
     pub fn new() -> Self {
-        let mut executables: Vec<(String, String)> = Vec::new();
+        let mut res = Self {
+            executables: Vec::new(),
+            builtins: ["cd", "pwd", "type", "history", "echo", "exit", "showpath", "addpath"].iter().map(|x| x.to_string()).collect::<Vec<String>>(),
+        };
 
-        for exec in ["cd", "pwd", "type", "history", "echo", "exit"] {
-            executables.push((exec.to_string(), String::from("")));
+        res.sync_executables();
+
+        return res;
+    }
+
+    fn sync_executables(&mut self) {
+        self.executables.clear();
+        for b in &self.builtins {
+            self.executables.push((b.to_string(), String::from("")));
         }
 
         match env::var("PATH") {
@@ -19,19 +31,30 @@ impl Autocomplete {
                     if let Ok(entries) = dir.read_dir() {
                         for entry in entries {
                             if let Ok(entry) = entry {
-                                if let Ok(metadata) = entry.metadata() {
-                                    if !metadata.is_file() && !metadata.is_symlink() {
-                                        continue;
+                                let mut is_executable = false;
+                                if let Ok(file_type) = entry.file_type() {
+                                    if file_type.is_file() {
+                                        if let Ok(metadata) = entry.metadata() {
+                                            if metadata.permissions().mode() & 0o100 != 0 {
+                                                is_executable = true;
+                                            }
+                                        }
+                                    } else if file_type.is_symlink() {
+                                        if let Ok(metadata) = std::fs::metadata(entry.path()) {
+                                            if metadata.is_file()
+                                                && metadata.permissions().mode() & 0o100 != 0
+                                            {
+                                                is_executable = true;
+                                            }
+                                        }
                                     }
+                                }
 
-                                    if metadata.permissions().mode() & 0o100 == 0 {
-                                        continue;
-                                    }
-
+                                if is_executable {
                                     let file_name = entry.file_name().to_string_lossy().to_string();
                                     let file_path = entry.path().to_string_lossy().to_string();
 
-                                    executables.push((file_name, file_path));
+                                    self.executables.push((file_name, file_path));
                                 }
                             }
                         }
@@ -40,9 +63,34 @@ impl Autocomplete {
             }
             Err(_) => {}
         }
-        return Self {
-            executables: executables,
-        };
+    }
+
+    pub fn showpath(&self, buf: &mut Vec<u8>) {
+        let path = env::var("PATH").unwrap_or_default();
+        for dir in env::split_paths(&path) {
+            writeln!(buf, "{}", dir.as_os_str().to_string_lossy()).unwrap_or_default();
+        }
+    }
+
+    pub fn addpaths(&mut self, buf: &mut Vec<u8>, paths: &[&str]) {
+        let current_path = env::var("PATH").unwrap_or_default();
+        let mut current_paths = env::split_paths(&current_path).collect::<Vec<_>>();
+        for p in paths.iter() {
+            if !current_path.contains(p) {
+                current_paths.push(PathBuf::from(p));
+            }
+        }
+        match env::join_paths(current_paths) {
+            Ok(newpath) => {
+                unsafe {
+                    env::set_var("PATH", newpath);
+                }
+                self.sync_executables();
+            },
+            Err(e) => {
+                writeln!(buf, "failed to add to PATH: {}", e).unwrap_or_default();
+            }
+        }
     }
 
     fn longest_common_prefix(&self, strings: &HashSet<String>) -> String {
@@ -62,12 +110,7 @@ impl Autocomplete {
         prefix
     }
 
-    fn find_in_dir<F>(
-        &self,
-        path: &str,
-        prefix: Option<&str>,
-        filter: F,
-    ) -> Option<HashSet<String>>
+    fn find_in_dir<F>(&self, path: &str, prefix: Option<&str>, filter: F) -> Option<HashSet<String>>
     where
         F: Fn(&std::fs::Metadata) -> bool,
     {
@@ -83,7 +126,10 @@ impl Autocomplete {
                 if let Ok(entry) = entry {
                     if let Ok(metadata) = entry.metadata() {
                         if filter(&metadata) {
-                            let name = entry.file_name().to_string_lossy().to_string();
+                            let mut name = entry.file_name().to_string_lossy().to_string();
+                            if metadata.is_dir() {
+                                name.push('/');
+                            }
 
                             match prefix {
                                 None => {
@@ -109,9 +155,25 @@ impl Autocomplete {
             let lcp = self.longest_common_prefix(&found);
             let prefix_len = prefix.map_or(0, |p| p.len());
             if lcp.len() > prefix_len {
-                let mut s = HashSet::new();
-                s.insert(lcp);
-                return Some(s);
+                found.clear();
+                found.insert(lcp);
+            }
+        }
+
+        if let Some(pre) = prefix{
+            if found.len() == 1 {
+                let options: Vec<&str> = found
+                                            .iter()
+                                            .map(|s| s.as_str())
+                                            .collect();
+            
+                let found_prediction = options.join("");
+                let remaining = found_prediction.strip_prefix(pre)?;
+                if remaining.is_empty() {
+                    return None;
+                }
+                found.clear();
+                found.insert(remaining.to_string());
             }
         }
 
@@ -144,13 +206,65 @@ impl Autocomplete {
         } else if part.starts_with("/") {
             ("/", part.strip_prefix("/"))
         } else {
-            return self.find_nonexecutables_and_dirs("./", Some(part));
+            ("./", Some(part))
         };
 
         if executable {
-            return self.find_executables_and_dirs(dir, prefix_opt)
+            match self.find_executables_and_dirs(dir, prefix_opt) {
+                None => {
+                    let mut part_copy = part.to_string();
+                    if !part_copy.starts_with("./") && !part_copy.starts_with("/") {
+                        part_copy.insert_str(0, "./");
+                    }
+                    // This won't fail because we add ./ above.
+                    let match_idx = part_copy.rfind("/")?;
+                    let dir_path = &part_copy[0..match_idx];
+                    let prefix = &part_copy[match_idx+1..];
+                    return self.find_executables_and_dirs(dir_path, Some(prefix));
+                }
+                Some(res) => {
+                    if res.len() == 1 && res.contains(prefix_opt.unwrap_or_default()) {
+                        let mut part_copy = part.to_string();
+                        if !part_copy.starts_with("./") && !part_copy.starts_with("/") {
+                            part_copy.insert_str(0, "./");
+                        }
+                        // This won't fail because we add ./ above.
+                        let match_idx = part_copy.rfind("/")?;
+                        let dir_path = &part_copy[0..match_idx];
+                        let prefix = &part_copy[match_idx+1..];
+                        return self.find_executables_and_dirs(dir_path, Some(prefix));
+                    }
+                    return  Some(res);
+                }
+            }
         } else {
-            return self.find_nonexecutables_and_dirs(dir, prefix_opt)
+            match self.find_nonexecutables_and_dirs(dir, prefix_opt) {
+                None => {
+                    let mut part_copy = part.to_string();
+                    if !part_copy.starts_with("./") && !part_copy.starts_with("/") {
+                        part_copy.insert_str(0, "./");
+                    }
+                                            // This won't fail because we add ./ above.
+                    let match_idx = part_copy.rfind("/")?;
+                    let dir_path = &part_copy[0..match_idx];
+                    let prefix = &part_copy[match_idx+1..];
+                    return self.find_nonexecutables_and_dirs(dir_path, Some(prefix));
+                }
+                Some(res) => {
+                    if res.len() == 1 && res.contains(prefix_opt.unwrap_or_default()) {
+                        let mut part_copy = part.to_string();
+                        if !part_copy.starts_with("./") && !part_copy.starts_with("/") {
+                            part_copy.insert_str(0, "./");
+                        }
+                        // This won't fail because we add ./ above.
+                        let match_idx = part_copy.rfind("/")?;
+                        let dir_path = &part_copy[0..match_idx];
+                        let prefix = &part_copy[match_idx+1..];
+                        return self.find_nonexecutables_and_dirs(dir_path, Some(prefix));
+                    }
+                    return  Some(res);
+                }
+            }
         }
     }
 
@@ -188,7 +302,7 @@ impl Autocomplete {
         self.find_nonexecutables_and_dirs("./", None)
     }
 
-    pub fn match_command(&self, command: &str) -> Option<HashSet<String>> {
+    fn match_command(&self, command: &str) -> Option<HashSet<String>> {
         let mut found: HashSet<String> = HashSet::new();
         for (e, _) in self.executables.iter() {
             if e.starts_with(&command) {
@@ -198,6 +312,22 @@ impl Autocomplete {
         if found.is_empty() {
             return None;
         }
+
+        if found.len() == 1 {
+            let options: Vec<&str> = found
+                                            .iter()
+                                            .map(|s| s.as_str())
+                                            .collect();
+            
+                let found_prediction = options.join("");
+                let remaining = found_prediction.strip_prefix(command)?;
+                if remaining.is_empty() {
+                    return None;
+                }
+                found.clear();
+                found.insert(remaining.to_string());
+        }
+
         return Some(found);
     }
 
@@ -211,7 +341,7 @@ impl Autocomplete {
     }
 
     pub fn is_builtin(&self, command: &str) -> bool {
-        for exec in ["cd", "pwd", "type", "history", "echo", "exit"] {
+        for exec in self.builtins.iter() {
             if command == exec {
                 return true;
             }
