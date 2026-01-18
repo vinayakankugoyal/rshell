@@ -7,3 +7,4 @@ rust-version = "1.91"
 
 [dependencies]
 crossterm = "0.28"                               # terminal manipulation
+ctrlc = "3.5.1"

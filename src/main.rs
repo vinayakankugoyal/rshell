@@ -21,6 +21,11 @@ use std::{
 use crate::{autocomplete::Autocomplete, history::History, tokenize::tokenize};
 
 fn main() -> io::Result<()> {
+    ctrlc::set_handler(move || {
+        // Just ignore it, we handle it manually in raw mode
+    })
+    .expect("Error setting Ctrl-C handler");
+
     let mut autocomplete = Autocomplete::new();
 
     let mut command = String::new();
@@ -70,6 +75,13 @@ fn main() -> io::Result<()> {
                                     _ => todo!(),
                                 }
                             }
+                        }
+                        KeyCode::Char('c') => {
+                            command.clear();
+                            command_idx = None;
+                            gray_match = None;
+                            print!("^C\r\n{} ", prompt);
+                            io::stdout().flush()?;
                         }
                         _ => {
                             continue;
