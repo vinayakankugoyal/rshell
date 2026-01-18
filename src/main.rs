@@ -1,5 +1,6 @@
 mod autocomplete;
 mod history;
+mod jobs;
 mod tokenize;
 
 use crossterm::{
@@ -9,14 +10,20 @@ use crossterm::{
     style::{Color, ResetColor, SetForegroundColor},
     terminal::{disable_raw_mode, enable_raw_mode},
 };
-#[allow(unused_imports)]
-use std::io::{self, Write};
+use jobs::{JobStatus, Jobs};
+use nix::{
+    sys::{
+        signal::{kill, Signal},
+        wait::{waitpid, WaitPidFlag, WaitStatus},
+    },
+    unistd::Pid,
+};
 use std::{
     env,
     fs::{File, OpenOptions},
-    io::{BufRead, BufReader},
+    io::{self, BufRead, BufReader, Write},
+    os::unix::process::CommandExt,
     process::{Command, Stdio, exit},
-    usize,
 };
 
 use crate::{autocomplete::Autocomplete, history::History, tokenize::tokenize};
@@ -27,12 +34,22 @@ fn main() -> io::Result<()> {
     })
     .expect("Error setting Ctrl-C handler");
 
+    // Ignore SIGTSTP so the shell itself doesn't get suspended
+    unsafe {
+        nix::sys::signal::signal(
+            nix::sys::signal::Signal::SIGTSTP,
+            nix::sys::signal::SigHandler::SigIgn,
+        )
+        .expect("Error setting SIGTSTP handler");
+    }
+
     let mut autocomplete = Autocomplete::new();
 
     let mut command = String::new();
     let mut command_idx: Option<i32> = None;
 
     let mut history = History::new();
+    let mut jobs = Jobs::new();
     let mut gray_match: Option<String> = None;
 
     let mut prompt = format!("{} $", env::current_dir().unwrap_or_default().display());
@@ -45,7 +62,13 @@ fn main() -> io::Result<()> {
         io::stdout().flush()?;
         if rshellrc.exists() {
             let cmd = format!("source {}", rshellrc.display());
-            handle_command(&cmd, &mut history, &mut autocomplete, &mut prompt);
+            handle_command(
+                &cmd,
+                &mut history,
+                &mut autocomplete,
+                &mut jobs,
+                &mut prompt,
+            );
         }
     }
 
@@ -254,6 +277,7 @@ fn main() -> io::Result<()> {
                                     &command,
                                     &mut history,
                                     &mut autocomplete,
+                                    &mut jobs,
                                     &mut prompt,
                                 );
                                 command.clear();
@@ -538,6 +562,7 @@ fn execute_builtin(
     command: &Vec<&str>,
     history: &mut history::History,
     autocomplete: &mut autocomplete::Autocomplete,
+    jobs: &mut Jobs,
     prompt: &mut String,
 ) -> Vec<u8> {
     let mut buf: Vec<u8> = Vec::new();
@@ -667,7 +692,7 @@ fn execute_builtin(
                             break;
                         }
 
-                        handle_command(&buf, history, autocomplete, prompt);
+                        handle_command(&buf, history, autocomplete, jobs, prompt);
                     }
                 }
                 Err(e) => {
@@ -676,6 +701,55 @@ fn execute_builtin(
             },
             _ => {}
         },
+        "jobs" => {
+            for job in jobs.list() {
+                writeln!(buf, "[{}] {} {}", job.id, job.status, job.command).unwrap_or_default();
+            }
+        }
+        "fg" => {
+            let job_data = if command.len() > 1 {
+                if let Ok(id) = command[1].parse::<usize>() {
+                    jobs.get_by_id(id).map(|j| (j.pid, j.command.clone(), j.id))
+                } else {
+                    None
+                }
+            } else {
+                jobs.get_last().map(|j| (j.pid, j.command.clone(), j.id))
+            };
+
+            if let Some((pid, command_str, job_id)) = job_data {
+                writeln!(buf, "{}", command_str).unwrap_or_default();
+                // Send SIGCONT to resume the process
+                kill(pid, Signal::SIGCONT).unwrap_or_default();
+
+                // Wait for it again (foreground)
+                loop {
+                    match waitpid(pid, Some(WaitPidFlag::WUNTRACED)) {
+                        Ok(WaitStatus::Exited(_, _)) | Ok(WaitStatus::Signaled(_, _, _)) => {
+                            // Job finished, remove it
+                            jobs.remove(job_id);
+                            break;
+                        }
+                        Ok(WaitStatus::Stopped(_, _)) => {
+                            // Job stopped again
+                            if let Some(j) = jobs.get_by_id(job_id) {
+                                j.status = JobStatus::Stopped;
+                            }
+                            writeln!(buf, "\r\n[{}] Stopped {}", job_id, command_str)
+                                .unwrap_or_default();
+                            break;
+                        }
+                        Ok(WaitStatus::Continued(_)) => {}
+                        Err(_) => {
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            } else {
+                writeln!(buf, "fg: current: no such job").unwrap_or_default();
+            }
+        }
         _ => {}
     }
 
@@ -686,17 +760,19 @@ fn handle_command(
     command: &str,
     history: &mut history::History,
     autocomplete: &mut autocomplete::Autocomplete,
+    jobs: &mut Jobs,
     prompt: &mut String,
 ) {
     let command_set = tokenize::tokenize(&command);
 
-    process_commands(&command_set, history, autocomplete, prompt);
+    process_commands(&command_set, history, autocomplete, jobs, prompt);
 }
 
 fn process_commands(
     command_set: &tokenize::CommandSet,
     history: &mut history::History,
     autocomplete: &mut autocomplete::Autocomplete,
+    jobs: &mut Jobs,
     prompt: &mut String,
 ) {
     disable_raw_mode().unwrap();
@@ -704,7 +780,7 @@ fn process_commands(
     let num_cmds = command_set.commands.len();
     let mut prev_stdout: Option<std::process::ChildStdout> = None;
     let mut prev_data: Option<Vec<u8>> = None;
-    let mut children: Vec<std::process::Child> = Vec::new();
+    let mut children: Vec<(std::process::Child, String)> = Vec::new(); // Store command string too
 
     for (idx, command) in command_set.commands.iter().enumerate() {
         if command.is_empty() {
@@ -725,7 +801,7 @@ fn process_commands(
         if autocomplete.is_builtin(&command[0]) {
             // Handle builtin commands
             let parts_refs: Vec<&str> = command.iter().map(|s| s.as_str()).collect();
-            let output = execute_builtin(&parts_refs, history, autocomplete, prompt);
+            let output = execute_builtin(&parts_refs, history, autocomplete, jobs, prompt);
 
             if is_last {
                 match &command_set.stdout {
@@ -840,6 +916,19 @@ fn process_commands(
                 cmd.stdout(Stdio::piped());
             }
 
+            unsafe {
+                // we do this because we need to execute a bit of code
+                // before the process starts to reenable ctrl-z.
+                cmd.pre_exec(|| {
+                    nix::sys::signal::signal(
+                        nix::sys::signal::Signal::SIGTSTP,
+                        nix::sys::signal::SigHandler::SigDfl,
+                    )
+                    .map(|_| ())
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+                });
+            }
+
             let mut child = cmd.spawn().expect("failed to spawn command");
 
             // Write buffered data from builtin to child's stdin
@@ -855,13 +944,33 @@ fn process_commands(
                 prev_stdout = child.stdout.take();
             }
 
-            children.push(child);
+            children.push((child, command.join(" ")));
         }
     }
 
     // Wait for all children
-    for mut child in children {
-        child.wait().unwrap_or_default();
+    for (child, cmd_str) in children {
+        loop {
+            let pid = Pid::from_raw(child.id() as i32);
+             match waitpid(pid, Some(WaitPidFlag::WUNTRACED)) {
+                Ok(WaitStatus::Exited(_, _)) | Ok(WaitStatus::Signaled(_, _, _)) => {
+                    break;
+                }
+                Ok(WaitStatus::Stopped(_, _)) => {
+                    // Child stopped! Add to jobs.
+                    let id = jobs.add(pid, cmd_str.clone(), JobStatus::Stopped);
+                    println!("\r\n[{}] Stopped {}", id, cmd_str);
+                    break;
+                }
+                Ok(WaitStatus::Continued(_)) => {
+                }
+                Err(_) => {
+                     // Wait failed, maybe child is already gone or some other error
+                     break;
+                }
+                _ => {}
+            }
+        }
     }
 
     enable_raw_mode().unwrap();

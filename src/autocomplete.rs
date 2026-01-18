@@ -11,7 +11,7 @@ impl Autocomplete {
     pub fn new() -> Self {
         let mut res = Self {
             executables: Vec::new(),
-            builtins: ["cd", "pwd", "type", "history", "echo", "exit", "path", "source"]
+            builtins: ["cd", "pwd", "type", "history", "echo", "exit", "path", "source", "fg", "jobs"]
                 .iter()
                 .map(|x| x.to_string())
                 .collect::<Vec<String>>(),
