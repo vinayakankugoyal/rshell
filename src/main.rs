@@ -41,6 +41,8 @@ fn main() -> io::Result<()> {
 
     if let Ok(home) = env::var("HOME") {
         let rshellrc = std::path::Path::new(&home).join(".rshellrc");
+        print!("sourcing ~/.rshellrc\n\r");
+        io::stdout().flush()?;
         if rshellrc.exists() {
             let cmd = format!("source {}", rshellrc.display());
             handle_command(&cmd, &mut history, &mut autocomplete, &mut prompt);
