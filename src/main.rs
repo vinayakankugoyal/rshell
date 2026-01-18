@@ -13,7 +13,8 @@ use crossterm::{
 use std::io::{self, Write};
 use std::{
     env,
-    fs::OpenOptions,
+    fs::{File, OpenOptions},
+    io::{BufRead, BufReader},
     process::{Command, Stdio, exit},
     usize,
 };
@@ -37,6 +38,14 @@ fn main() -> io::Result<()> {
     let mut prompt = format!("{} $", env::current_dir().unwrap_or_default().display());
 
     enable_raw_mode()?;
+
+    if let Ok(home) = env::var("HOME") {
+        let rshellrc = std::path::Path::new(&home).join(".rshellrc");
+        if rshellrc.exists() {
+            let cmd = format!("source {}", rshellrc.display());
+            handle_command(&cmd, &mut history, &mut autocomplete, &mut prompt);
+        }
+    }
 
     print!("{} ", prompt);
     io::stdout().flush()?;
@@ -239,7 +248,12 @@ fn main() -> io::Result<()> {
                                 print!("\r\n");
                                 io::stdout().flush()?;
                                 history.push(&command);
-                                handle_command(&command, &mut history, &mut autocomplete, &mut prompt);
+                                handle_command(
+                                    &command,
+                                    &mut history,
+                                    &mut autocomplete,
+                                    &mut prompt,
+                                );
                                 command.clear();
                                 command_idx = None;
                                 print!("\r{} ", prompt);
@@ -486,9 +500,9 @@ fn main() -> io::Result<()> {
                                         }
                                         1 => {
                                             let options: Vec<&str> = found_executables
-                                                    .iter()
-                                                    .map(|s| s.as_str())
-                                                    .collect();
+                                                .iter()
+                                                .map(|s| s.as_str())
+                                                .collect();
                                             command.push_str(&options.join(""));
                                             print!("\r\x1b[K");
                                             print!("{} {}", prompt, command);
@@ -615,35 +629,51 @@ fn execute_builtin(
                 }
             }
         }
-        "path" => {
-            match command.len() {
-                1 => {
-                    autocomplete.showpath(&mut buf);
+        "path" => match command.len() {
+            1 => {
+                autocomplete.showpath(&mut buf);
+            }
+            2 => {
+                writeln!(buf, "incorrect usage").unwrap_or_default();
+            }
+            _ => match command[1] {
+                "-a" => {
+                    autocomplete.addpaths(&mut buf, &command[2..]);
                 }
-                2 => {
-                    writeln!(buf, "incorrect usage").unwrap_or_default();
+                "-p" => {
+                    for p in &command[2..] {
+                        autocomplete.pushpath(&mut buf, p);
+                    }
+                }
+                "-r" => {
+                    autocomplete.removepaths(&mut buf, &command[2..]);
                 }
                 _ => {
-                    match command[1] {
-                        "-a" => {
-                            autocomplete.addpaths(&mut buf, &command[2..]);
-                        }
-                        "-p" => {
-                            for p in &command[2..] {
-                                autocomplete.pushpath(&mut buf, p);
-                            }
-                        }
-                        "-r" => {
-                            autocomplete.removepaths(&mut buf, &command[2..]);
-                        }
-                        _ => {
-                            writeln!(buf, "incorrect usage").unwrap_or_default();
-                        }
-                    } 
+                    writeln!(buf, "incorrect usage").unwrap_or_default();
                 }
-            }
-            
-        }
+            },
+        },
+        "source" => match command.len() {
+            2 => match File::open(command[1]) {
+                Ok(f) => {
+                    let mut reader = BufReader::new(f);
+
+                    loop {
+                        let mut buf = String::from("");
+                        let bytes_read = reader.read_line(&mut buf).unwrap_or(0);
+                        if bytes_read == 0 {
+                            break;
+                        }
+
+                        handle_command(&buf, history, autocomplete, prompt);
+                    }
+                }
+                Err(e) => {
+                    writeln!(buf, "{}", e).unwrap_or_default();
+                }
+            },
+            _ => {}
+        },
         _ => {}
     }
 

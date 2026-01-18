@@ -11,7 +11,10 @@ impl Autocomplete {
     pub fn new() -> Self {
         let mut res = Self {
             executables: Vec::new(),
-            builtins: ["cd", "pwd", "type", "history", "echo", "exit", "path"].iter().map(|x| x.to_string()).collect::<Vec<String>>(),
+            builtins: ["cd", "pwd", "type", "history", "echo", "exit", "path"]
+                .iter()
+                .map(|x| x.to_string())
+                .collect::<Vec<String>>(),
         };
 
         res.sync_executables();
@@ -84,7 +87,7 @@ impl Autocomplete {
                     env::set_var("PATH", newpath);
                 }
                 self.sync_executables();
-            },
+            }
             Err(e) => {
                 writeln!(buf, "failed to add to PATH: {}", e).unwrap_or_default();
             }
@@ -101,7 +104,7 @@ impl Autocomplete {
                     env::set_var("PATH", newpath);
                 }
                 self.sync_executables();
-            },
+            }
             Err(e) => {
                 writeln!(buf, "failed to add to PATH: {}", e).unwrap_or_default();
             }
@@ -122,7 +125,7 @@ impl Autocomplete {
                     env::set_var("PATH", newpath);
                 }
                 self.sync_executables();
-            },
+            }
             Err(e) => {
                 writeln!(buf, "failed to add to PATH: {}", e).unwrap_or_default();
             }
@@ -196,13 +199,10 @@ impl Autocomplete {
             }
         }
 
-        if let Some(pre) = prefix{
+        if let Some(pre) = prefix {
             if found.len() == 1 {
-                let options: Vec<&str> = found
-                                            .iter()
-                                            .map(|s| s.as_str())
-                                            .collect();
-            
+                let options: Vec<&str> = found.iter().map(|s| s.as_str()).collect();
+
                 let found_prediction = options.join("");
                 let remaining = found_prediction.strip_prefix(pre)?;
                 if remaining.is_empty() {
@@ -216,14 +216,8 @@ impl Autocomplete {
         return Some(found);
     }
 
-    fn find_all(
-        &self,
-        path: &str,
-        prefix: Option<&str>,
-    ) -> Option<HashSet<String>> {
-        self.find_in_dir(path, prefix, |_| {
-            true
-        })
+    fn find_all(&self, path: &str, prefix: Option<&str>) -> Option<HashSet<String>> {
+        self.find_in_dir(path, prefix, |_| true)
     }
 
     fn find_executables_and_dirs(
@@ -255,7 +249,7 @@ impl Autocomplete {
                     // This won't fail because we add ./ above.
                     let match_idx = part_copy.rfind("/")?;
                     let dir_path = &part_copy[0..match_idx];
-                    let prefix = &part_copy[match_idx+1..];
+                    let prefix = &part_copy[match_idx + 1..];
                     return self.find_executables_and_dirs(dir_path, Some(prefix));
                 }
                 Some(res) => {
@@ -267,10 +261,10 @@ impl Autocomplete {
                         // This won't fail because we add ./ above.
                         let match_idx = part_copy.rfind("/")?;
                         let dir_path = &part_copy[0..match_idx];
-                        let prefix = &part_copy[match_idx+1..];
+                        let prefix = &part_copy[match_idx + 1..];
                         return self.find_executables_and_dirs(dir_path, Some(prefix));
                     }
-                    return  Some(res);
+                    return Some(res);
                 }
             }
         } else {
@@ -280,10 +274,10 @@ impl Autocomplete {
                     if !part_copy.starts_with("./") && !part_copy.starts_with("/") {
                         part_copy.insert_str(0, "./");
                     }
-                                            // This won't fail because we add ./ above.
+                    // This won't fail because we add ./ above.
                     let match_idx = part_copy.rfind("/")?;
                     let dir_path = &part_copy[0..match_idx];
-                    let prefix = &part_copy[match_idx+1..];
+                    let prefix = &part_copy[match_idx + 1..];
                     return self.find_all(dir_path, Some(prefix));
                 }
                 Some(res) => {
@@ -295,10 +289,10 @@ impl Autocomplete {
                         // This won't fail because we add ./ above.
                         let match_idx = part_copy.rfind("/")?;
                         let dir_path = &part_copy[0..match_idx];
-                        let prefix = &part_copy[match_idx+1..];
+                        let prefix = &part_copy[match_idx + 1..];
                         return self.find_all(dir_path, Some(prefix));
                     }
-                    return  Some(res);
+                    return Some(res);
                 }
             }
         }
@@ -350,18 +344,15 @@ impl Autocomplete {
         }
 
         if found.len() == 1 {
-            let options: Vec<&str> = found
-                                            .iter()
-                                            .map(|s| s.as_str())
-                                            .collect();
-            
-                let found_prediction = options.join("");
-                let remaining = found_prediction.strip_prefix(command)?;
-                if remaining.is_empty() {
-                    return None;
-                }
-                found.clear();
-                found.insert(remaining.to_string());
+            let options: Vec<&str> = found.iter().map(|s| s.as_str()).collect();
+
+            let found_prediction = options.join("");
+            let remaining = found_prediction.strip_prefix(command)?;
+            if remaining.is_empty() {
+                return None;
+            }
+            found.clear();
+            found.insert(remaining.to_string());
         }
 
         return Some(found);
