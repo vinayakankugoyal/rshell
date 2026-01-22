@@ -257,7 +257,7 @@ fn main() -> io::Result<()> {
                                         execute!(
                                             io::stdout(),
                                             cursor::MoveToColumn(
-                                                (prompt.len() as i32 + idx + 2) as u16
+                                                (prompt.length as i32 + idx + 2) as u16
                                             )
                                         )?;
                                         command_idx = Some(idx + 1);
@@ -327,7 +327,7 @@ fn main() -> io::Result<()> {
                                         execute!(
                                             io::stdout(),
                                             cursor::MoveToColumn(
-                                                (prompt.len() as i32 + idx + 2) as u16
+                                                (prompt.length as i32 + idx + 2) as u16
                                             )
                                         )?;
                                         command_idx = Some(idx + 1);
@@ -386,7 +386,7 @@ fn main() -> io::Result<()> {
                                             execute!(
                                                 io::stdout(),
                                                 cursor::MoveToColumn(
-                                                    (prompt.len() as i32 + idx + 1) as u16
+                                                    (prompt.length as i32 + idx + 1) as u16
                                                 )
                                             )?;
                                             command_idx = Some(idx);
@@ -428,7 +428,7 @@ fn main() -> io::Result<()> {
                                             execute!(
                                                 io::stdout(),
                                                 cursor::MoveToColumn(
-                                                    (idx + prompt.len() + 1) as u16
+                                                    (idx + prompt.length + 1) as u16
                                                 )
                                             )?;
                                             io::stdout().flush()?;
@@ -565,7 +565,7 @@ fn execute_builtin(
     history: &mut history::History,
     autocomplete: &mut autocomplete::Autocomplete,
     jobs: &mut Jobs,
-    prompt: &mut String,
+    prompt: &mut prompt::Prompt,
 ) -> Vec<u8> {
     let mut buf: Vec<u8> = Vec::new();
 
@@ -763,7 +763,7 @@ fn handle_command(
     history: &mut history::History,
     autocomplete: &mut autocomplete::Autocomplete,
     jobs: &mut Jobs,
-    prompt: &mut String,
+    prompt: &mut prompt::Prompt,
 ) {
     let command_set = tokenize::tokenize(&command);
 
@@ -775,7 +775,7 @@ fn process_commands(
     history: &mut history::History,
     autocomplete: &mut autocomplete::Autocomplete,
     jobs: &mut Jobs,
-    prompt: &mut String,
+    prompt: &mut prompt::Prompt,
 ) {
     disable_raw_mode().unwrap();
 
