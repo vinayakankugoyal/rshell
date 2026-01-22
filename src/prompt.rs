@@ -16,7 +16,7 @@ fn get_ref(dir: &PathBuf) -> Option<String> {
     match fs::read_to_string(dir.join("HEAD").as_path()) {
         Ok(git_ref) => {
             if git_ref.starts_with("ref:") {
-                return Some(git_ref.replace("ref: refs/head/", "").trim().to_string());
+                return Some(git_ref.replace("ref: refs/heads/", "").trim().to_string());
             }
             return None;
         },
