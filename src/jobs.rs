@@ -3,6 +3,7 @@ use nix::unistd::Pid;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum JobStatus {
+    #[allow(dead_code)]
     Running,
     Stopped,
 }
@@ -65,9 +66,5 @@ impl Jobs {
 
     pub fn list(&self) -> Vec<&Job> {
         self.jobs.iter().collect()
-    }
-    
-    pub fn is_empty(&self) -> bool {
-        self.jobs.is_empty()
     }
 }

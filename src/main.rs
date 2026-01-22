@@ -2,6 +2,7 @@ mod autocomplete;
 mod history;
 mod jobs;
 mod tokenize;
+mod prompt;
 
 use crossterm::{
     cursor,
@@ -52,7 +53,7 @@ fn main() -> io::Result<()> {
     let mut jobs = Jobs::new();
     let mut gray_match: Option<String> = None;
 
-    let mut prompt = format!("{} $", env::current_dir().unwrap_or_default().display());
+    let mut prompt = prompt::prompt();
 
     enable_raw_mode()?;
 
@@ -280,6 +281,7 @@ fn main() -> io::Result<()> {
                                     &mut jobs,
                                     &mut prompt,
                                 );
+                                prompt = prompt::prompt();
                                 command.clear();
                                 command_idx = None;
                                 print!("\r{} ", prompt);
@@ -608,7 +610,7 @@ fn execute_builtin(
                 }
                 match env::set_current_dir(&path) {
                     Ok(_) => {
-                        *prompt = format!("{} $", env::current_dir().unwrap_or_default().display());
+                        *prompt = prompt::prompt();
                     }
                     Err(_) => {
                         writeln!(buf, "cd: {}: No such file or directory", path)
