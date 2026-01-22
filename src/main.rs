@@ -9,7 +9,7 @@ use crossterm::{
     event::{self, Event, KeyCode, KeyEvent, KeyModifiers},
     execute,
     style::{Color, ResetColor, SetForegroundColor},
-    terminal::{disable_raw_mode, enable_raw_mode, size},
+    terminal::{disable_raw_mode, enable_raw_mode},
 };
 use jobs::{JobStatus, Jobs};
 use nix::{
@@ -91,7 +91,7 @@ fn main() -> io::Result<()> {
                                 io::stdout().flush()?;
                             } else {
                                 match command_idx {
-                                    None => match command.rfind(" ") {
+                                    None => match command.trim_end().rfind(" ") {
                                         None => {
                                             command = String::from("");
                                             command_idx = None;
