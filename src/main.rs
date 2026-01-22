@@ -9,7 +9,7 @@ use crossterm::{
     event::{self, Event, KeyCode, KeyEvent, KeyModifiers},
     execute,
     style::{Color, ResetColor, SetForegroundColor},
-    terminal::{disable_raw_mode, enable_raw_mode},
+    terminal::{disable_raw_mode, enable_raw_mode, size},
 };
 use jobs::{JobStatus, Jobs};
 use nix::{
@@ -504,8 +504,8 @@ fn main() -> io::Result<()> {
                                                     .map(|s| s.as_str())
                                                     .collect();
                                                 options.sort();
-                                                print!("\r\n{}", options.join("  "));
-                                                print!("\r\n{} {}", prompt, command);
+                                                print_grid(&options);
+                                                print!("{} {}", prompt, command);
                                                 io::stdout().flush()?;
                                             }
                                         },
@@ -542,8 +542,8 @@ fn main() -> io::Result<()> {
                                                 .map(|s| s.as_str())
                                                 .collect();
                                             options.sort();
-                                            print!("\r\n{}", options.join("  "));
-                                            print!("\r\n{} {}", prompt, command);
+                                            print_grid(&options);
+                                            print!("{} {}", prompt, command);
                                             io::stdout().flush()?;
                                         }
                                     },
@@ -976,4 +976,21 @@ fn process_commands(
     }
 
     enable_raw_mode().unwrap();
+}
+
+fn print_grid(items: &[&str]) {
+    let (w, _) = crossterm::terminal::size().unwrap_or((80, 24));
+    let max_len = items.iter().map(|s| s.len()).max().unwrap_or(0);
+    let col_width = max_len + 2;
+    let num_cols = std::cmp::max(1, (w as usize) / col_width);
+
+    print!("\r\n");
+    for chunk in items.chunks(num_cols) {
+        let line = chunk
+            .iter()
+            .map(|s| format!("{:<width$}", s, width = col_width))
+            .collect::<Vec<_>>()
+            .join("");
+        print!("{}\r\n", line);
+    }
 }
