@@ -983,14 +983,17 @@ fn print_grid(items: &[&str]) {
     let max_len = items.iter().map(|s| s.len()).max().unwrap_or(0);
     let col_width = max_len + 2;
     let num_cols = std::cmp::max(1, (w as usize) / col_width);
+    let num_rows = (items.len() / num_cols) + 1 ;
 
     print!("\r\n");
-    for chunk in items.chunks(num_cols) {
-        let line = chunk
-            .iter()
-            .map(|s| format!("{:<width$}", s, width = col_width))
-            .collect::<Vec<_>>()
-            .join("");
-        print!("{}\r\n", line);
+
+    for row in 0..num_rows {
+        for col in 0..num_cols {
+            let idx = col * row + row;
+            if idx < items.iter().len() {
+                print!("{:<width$}", items[idx], width = col_width);
+            }
+        }
+        print!("\r\n");
     }
 }
