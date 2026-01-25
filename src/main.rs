@@ -497,6 +497,7 @@ fn main() -> io::Result<()> {
                                                 let found_prediction = options.join("");
 
                                                 command.push_str(&found_prediction);
+                                                continue;
                                             }
                                             _ => {
                                                 let mut options: Vec<&str> = found_executables
@@ -507,6 +508,7 @@ fn main() -> io::Result<()> {
                                                 print_grid(&options);
                                                 print!("{} {}", prompt, command);
                                                 io::stdout().flush()?;
+                                                continue;
                                             }
                                         },
                                     }
@@ -983,13 +985,13 @@ fn print_grid(items: &[&str]) {
     let max_len = items.iter().map(|s| s.len()).max().unwrap_or(0);
     let col_width = max_len + 2;
     let num_cols = std::cmp::max(1, (w as usize) / col_width);
-    let num_rows = (items.len() / num_cols) + 1 ;
+    let num_rows = (items.len() + num_cols - 1) / num_cols;
 
     print!("\r\n");
 
     for row in 0..num_rows {
         for col in 0..num_cols {
-            let idx = col * row + row;
+            let idx = row * num_cols + col;
             if idx < items.iter().len() {
                 print!("{:<width$}", items[idx], width = col_width);
             }
