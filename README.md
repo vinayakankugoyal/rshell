@@ -50,24 +50,55 @@ A custom shell implementation written in Rust with modern features.
 - `jobs` - List stopped jobs
 - `fg [JOB]` - Resume a stopped job (the most recent one by default)
 
-## Building
+## Building and Running
+
+### With Nix
+
+The included `shell.nix` provides the Rust toolchain (cargo, rustc, clippy,
+rustfmt and rust-analyzer), so you don't need Rust installed:
+
+```bash
+nix-shell                     # enter the dev environment
+cargo run                     # build and start rshell
+```
+
+Or run single commands without entering the shell:
+
+```bash
+nix-shell --run 'cargo build --release'
+./target/release/rshell
+```
+
+### Without Nix
+
+Install Rust 1.91 or newer (e.g. with [rustup](https://rustup.rs)), then:
 
 ```bash
 cargo build --release
+./target/release/rshell
 ```
 
 ## Testing
 
 ```bash
-cargo test
+cargo test                    # or: nix-shell --run 'cargo test'
+cargo clippy --all-targets    # lints
+cargo fmt --check             # formatting
 ```
-## Running
+
+## Installing as Your Shell
+
+`install.sh` builds a release binary, copies it to `/usr/local/bin` and adds it
+to `/etc/shells` (it uses `sudo`):
 
 ```bash
-cargo run
-# or after building
-./target/release/rshell
+./install.sh                  # with Nix (not NixOS): nix-shell --run ./install.sh
+chsh -s /usr/local/bin/rshell
 ```
+
+On NixOS, `/etc/shells` is generated from your system configuration and is
+read-only, so `install.sh` doesn't work there. Add rshell to your configuration
+instead (`environment.shells`, `users.users.<name>.shell`).
 
 ## Usage Examples
 
@@ -81,8 +112,9 @@ $ cd ~/projects
 
 ## Requirements
 
-- Rust 1.91 or higher
+- Rust 1.91 or higher, or Nix with nixpkgs 25.11 or newer (see `shell.nix`)
 - Unix-like system (Linux, macOS)
+- A [Nerd Font](https://www.nerdfonts.com) or Powerline-patched font for the prompt's arrow and git branch symbols
 
 ## License
 
