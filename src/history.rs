@@ -1,192 +1,134 @@
 use std::{
     env,
     fs::{File, OpenOptions},
-    io::{BufRead, BufReader, BufWriter, Write},
+    io::{self, BufRead, BufReader, BufWriter, Write},
 };
 
 pub struct History {
+    /// File from `$HISTFILE`, saved to on exit.
     file: Option<String>,
-    history: Vec<String>,
-    append_idx: usize,
-    arrow_idx: Option<usize>,
+    entries: Vec<String>,
+    /// Entries before this index have already been written to a file.
+    saved_up_to: usize,
+    /// Position while browsing with the arrow keys; `None` = not browsing.
+    cursor: Option<usize>,
 }
 
 impl History {
     pub fn new() -> Self {
-        let mut history: Vec<String> = Vec::new();
-        match env::var("HISTFILE") {
-            Ok(hist_file) => {
-                if let Ok(file) = File::open(&hist_file) {
-                    let file_reader = BufReader::new(file);
-                    for line in file_reader.lines() {
-                        let line = line.unwrap_or_default();
-                        if line.is_empty() {
-                            break;
-                        }
-
-                        history.push(line);
-                    }
-                }
-                let history_length = history.len();
-                return Self {
-                    file: Some(hist_file),
-                    history: history,
-                    append_idx: history_length,
-                    arrow_idx: None,
-                };
-            }
-            Err(_) => {
-                return Self {
-                    file: None,
-                    history: history,
-                    append_idx: 0,
-                    arrow_idx: None,
-                };
-            }
+        let file = env::var("HISTFILE").ok();
+        // A missing history file is normal (first run), so ignore errors here.
+        let entries = file
+            .as_deref()
+            .and_then(|f| read_lines(f).ok())
+            .unwrap_or_default();
+        Self {
+            file,
+            saved_up_to: entries.len(),
+            entries,
+            cursor: None,
         }
     }
 
     pub fn push(&mut self, command: &str) {
-        self.history.push(command.to_string());
-    }
-
-    pub fn show(&mut self, buf: &mut Vec<u8>) {
-        for (i, h) in self.history.iter().enumerate() {
-            write!(buf, "{} {}\r\n", i, h).unwrap_or_default();
+        let command = command.trim();
+        if !command.is_empty() {
+            self.entries.push(command.to_string());
         }
     }
 
-    pub fn show_n(&mut self, n: usize, buf: &mut Vec<u8>) {
-        if n > self.history.len() {
-            for (i, h) in self.history.iter().enumerate() {
-                write!(buf, "{} {}\r\n", i, h).unwrap_or_default();
-            }
+    /// Writes the last `n` entries (or all of them), numbered like bash does.
+    pub fn show(&self, n: Option<usize>, out: &mut dyn Write) -> io::Result<()> {
+        let start = n.map_or(0, |n| self.entries.len().saturating_sub(n));
+        for (i, entry) in self.entries.iter().enumerate().skip(start) {
+            writeln!(out, "{:>5}  {}", i + 1, entry)?;
+        }
+        Ok(())
+    }
+
+    /// Appends new entries to `$HISTFILE`, if set.
+    pub fn save(&mut self) -> io::Result<()> {
+        match self.file.clone() {
+            Some(file) => self.append_to(&file),
+            None => Ok(()),
+        }
+    }
+
+    /// Appends entries not yet written to any file (`history -a`).
+    pub fn append_to(&mut self, path: &str) -> io::Result<()> {
+        let file = OpenOptions::new().create(true).append(true).open(path)?;
+        write_lines(file, &self.entries[self.saved_up_to..])?;
+        self.saved_up_to = self.entries.len();
+        Ok(())
+    }
+
+    /// Overwrites `path` with the whole history (`history -w`).
+    pub fn write_to(&self, path: &str) -> io::Result<()> {
+        write_lines(File::create(path)?, &self.entries)
+    }
+
+    /// Adds every line of `path` to the history (`history -r`).
+    pub fn read_from(&mut self, path: &str) -> io::Result<()> {
+        self.entries.extend(read_lines(path)?);
+        Ok(())
+    }
+
+    /// Up arrow: returns the previous entry, or `None` at the oldest one.
+    pub fn previous(&mut self) -> Option<&str> {
+        let idx = match self.cursor {
+            None => self.entries.len().checked_sub(1)?,
+            Some(i) => i.checked_sub(1)?,
+        };
+        self.cursor = Some(idx);
+        Some(&self.entries[idx])
+    }
+
+    /// Down arrow: returns the next entry, an empty line after the newest one,
+    /// or `None` when not browsing.
+    pub fn next(&mut self) -> Option<&str> {
+        let idx = self.cursor? + 1;
+        if idx < self.entries.len() {
+            self.cursor = Some(idx);
+            Some(&self.entries[idx])
         } else {
-            let start_idx = self.history.len() - n;
-            for i in start_idx..self.history.len() {
-                write!(buf, "{} {}\r\n", i, self.history[i]).unwrap_or_default();
-            }
+            self.cursor = None;
+            Some("")
         }
     }
 
-    pub fn append(&mut self) {
-        match &self.file {
-            None => {
-                return;
-            }
-            Some(hist_file) => {
-                if let Ok(file) = OpenOptions::new().append(true).open(&hist_file) {
-                    let mut writer = BufWriter::new(file);
-                    for h in &self.history[self.append_idx..] {
-                        writeln!(writer, "{}", h).unwrap();
-                    }
-                    writer.flush().unwrap();
-                    self.append_idx = self.history.len();
-                }
-            }
-        }
+    pub fn stop_browsing(&mut self) {
+        self.cursor = None;
     }
 
-    pub fn append_file(&mut self, file_name: &str) {
-        if self.history.len() == self.append_idx {
-            return;
-        }
-        if let Ok(file) = OpenOptions::new().append(true).open(file_name) {
-            let mut writer = BufWriter::new(file);
-            for h in &self.history[self.append_idx..] {
-                writeln!(writer, "{}", h).unwrap();
-            }
-            writer.flush().unwrap();
-            self.append_idx = self.history.len();
-        }
-    }
-
-    pub fn read_file(&mut self, file_name: &str) {
-        if let Ok(file) = File::open(file_name) {
-            let file_reader = BufReader::new(file);
-            for line in file_reader.lines() {
-                let line = line.unwrap_or_default();
-                if line.is_empty() {
-                    break;
-                }
-
-                self.history.push(line);
-            }
-        }
-    }
-
-    pub fn write_file(&mut self, file_name: &str) {
-        if let Ok(file) = File::create(file_name) {
-            let mut writer = BufWriter::new(file);
-            for h in self.history.iter() {
-                writeln!(writer, "{}", h).unwrap();
-            }
-            writer.flush().unwrap();
-        }
-    }
-
-    pub fn move_up(&mut self) -> Option<String> {
-        if self.history.is_empty() {
+    /// The most recent entry that starts with `prefix` (for the gray suggestion).
+    pub fn suggest(&self, prefix: &str) -> Option<&str> {
+        if prefix.is_empty() {
             return None;
         }
-
-        match self.arrow_idx {
-            None => {
-                let idx = self.history.len() - 1;
-                let command = self.history[idx].clone();
-                self.arrow_idx = Some(idx);
-                return Some(command);
-            }
-            Some(prev_idx) => {
-                if prev_idx > 0 {
-                    let idx = prev_idx - 1;
-                    self.arrow_idx = Some(idx);
-                    let command = self.history[idx].clone();
-                    return Some(command);
-                }
-            }
-        }
-        return None;
+        self.entries
+            .iter()
+            .rev()
+            .find(|e| e.len() > prefix.len() && e.starts_with(prefix))
+            .map(String::as_str)
     }
+}
 
-    pub fn move_down(&mut self) -> Option<String> {
-        if self.history.is_empty() {
-            return None;
-        }
-
-        match self.arrow_idx {
-            None => {
-                return None;
-            }
-            Some(prev_idx) => {
-                if prev_idx < self.history.len() - 1 {
-                    let idx = prev_idx + 1;
-                    let command = self.history[idx].clone();
-                    self.arrow_idx = Some(idx);
-                    return Some(command);
-                } else {
-                    self.arrow_idx = None;
-                    return Some(String::from(""));
-                }
-            }
+fn read_lines(path: &str) -> io::Result<Vec<String>> {
+    let reader = BufReader::new(File::open(path)?);
+    let mut lines = Vec::new();
+    for line in reader.lines() {
+        let line = line?;
+        if !line.trim().is_empty() {
+            lines.push(line);
         }
     }
+    Ok(lines)
+}
 
-    pub fn find_match(&mut self, command: &str) -> Option<String> {
-        if self.history.is_empty() || command.is_empty() {
-            return None;
-        }
-
-        for item in self.history.iter().rev() {
-            if item.starts_with(command) && item.len() > command.len() {
-                return Some(item.clone());
-            }
-        }
-
-        return None;
+fn write_lines(file: File, lines: &[String]) -> io::Result<()> {
+    let mut writer = BufWriter::new(file);
+    for line in lines {
+        writeln!(writer, "{line}")?;
     }
-
-    pub fn reset_history_arrow(&mut self) {
-        self.arrow_idx = None;
-    }
+    writer.flush()
 }

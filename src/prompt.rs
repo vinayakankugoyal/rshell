@@ -1,97 +1,81 @@
-use std::{env, fmt, fs, path::PathBuf};
-use crossterm::style::{Color, Stylize, ResetColor};
+use std::{
+    env, fmt, fs,
+    path::{Path, PathBuf},
+};
 
-#[derive(Clone)]
+use crossterm::style::{Color, Stylize};
+
+const ARROW: &str = "\u{E0B0}"; // Powerline separator
+const BRANCH_ICON: &str = "\u{E0A0}"; // Powerline branch symbol
+
 pub struct Prompt {
-    pub value: String,
-    pub length: usize,
+    text: String,
+    /// Number of terminal columns the prompt takes up (escape codes excluded).
+    pub width: usize,
 }
 
 impl fmt::Display for Prompt {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.value)
+        f.write_str(&self.text)
     }
 }
 
-pub fn prompt() -> Prompt {
-    let mut visible_len = 0;
-    let mut prompt_str = String::new();
+impl Prompt {
+    pub fn current() -> Self {
+        let mut prompt = Prompt {
+            text: String::new(),
+            width: 0,
+        };
+        let dir_bg = Color::Blue;
+        let dir = format!(" {} ", display_cwd());
+        prompt.segment(&dir, Color::Black, dir_bg);
 
+        match git_head() {
+            Some(head) => {
+                let git_bg = Color::Magenta;
+                prompt.segment(ARROW, dir_bg, git_bg);
+                prompt.segment(&format!(" {BRANCH_ICON} {head} "), Color::Black, git_bg);
+                prompt.segment(ARROW, git_bg, Color::Reset);
+            }
+            None => prompt.segment(ARROW, dir_bg, Color::Reset),
+        }
+        prompt
+    }
+
+    fn segment(&mut self, text: &str, fg: Color, bg: Color) {
+        self.text.push_str(&text.with(fg).on(bg).to_string());
+        // `.len()` would count bytes; the terminal cares about characters.
+        self.width += text.chars().count();
+    }
+}
+
+/// The current directory, with `$HOME` shown as `~`.
+fn display_cwd() -> String {
     let cwd = env::current_dir().unwrap_or_default();
-    let home = env::var("HOME").unwrap_or_default();
-    
-    let cwd_str = cwd.display().to_string();
-    let path_str = if !home.is_empty() && cwd_str.starts_with(&home) {
-        cwd_str.replace(&home, "~")
-    } else {
-        cwd_str
-    };
-
-    // Segment 1: Directory
-    let dir_bg = Color::Blue;
-    let dir_fg = Color::Black;
-    
-    prompt_str.push_str(&format!("{}", crossterm::style::style(format!(" {} ", path_str)).with(dir_fg).on(dir_bg)));
-    visible_len += path_str.len() + 2; // " " + path + " "
-
-    // Segment 2: Git (if exists)
-    if let Some(git_branch) = get_git_prompt() {
-        // Transition from Dir to Git
-        let git_bg = Color::Magenta;
-        let git_fg = Color::Black;
-        
-        // Arrow from Dir to Git
-        prompt_str.push_str(&format!("{}", crossterm::style::style("\u{E0B0}").with(dir_bg).on(git_bg)));
-        visible_len += 1;
-
-        prompt_str.push_str(&format!("{}", crossterm::style::style(format!("  {} ", git_branch)).with(git_fg).on(git_bg)));
-        visible_len += git_branch.len() + 4; // " " + symbol + " " + branch + " "
-
-        // End arrow
-        prompt_str.push_str(&format!("{}", crossterm::style::style("\u{E0B0}").with(git_bg)));
-        visible_len += 1;
-    } else {
-        // End arrow from Dir
-        prompt_str.push_str(&format!("{}", crossterm::style::style("\u{E0B0}").with(dir_bg)));
-        visible_len += 1;
+    if let Some(home) = env::var_os("HOME") {
+        // `strip_prefix` compares whole path components, so `/home/vg2` is not
+        // treated as being inside `/home/vg`.
+        if let Ok(rest) = cwd.strip_prefix(&home) {
+            return Path::new("~").join(rest).display().to_string();
+        }
     }
+    cwd.display().to_string()
+}
 
-    prompt_str.push_str(&format!("{}", ResetColor));
-
-    Prompt {
-        value: prompt_str,
-        length: visible_len,
+/// The checked-out branch name, or a short commit hash if HEAD is detached.
+fn git_head() -> Option<String> {
+    let git_dir = find_git_dir()?;
+    let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = head.trim();
+    match head.strip_prefix("ref: ") {
+        Some(reference) => Some(reference.trim_start_matches("refs/heads/").to_string()),
+        None => Some(head.chars().take(7).collect()),
     }
 }
 
-fn get_ref(dir: &PathBuf) -> Option<String> {
-    match fs::read_to_string(dir.join("HEAD").as_path()) {
-        Ok(git_ref) => {
-            if git_ref.starts_with("ref:") {
-                return Some(git_ref.replace("ref: refs/heads/", "").trim().to_string());
-            }
-            return None;
-        },
-        Err(_) => return None
-    }
-}
-
-fn get_git_prompt() -> Option<String> {
-    let mut current_directory = env::current_dir().unwrap_or_default();
-
-    loop {
-        let target_dir = current_directory.join(".git");
-
-        if target_dir.is_dir() {
-            return get_ref(&target_dir)
-        }
-
-        match current_directory.parent() {
-            None => return None,
-            Some(parent) => {
-                current_directory = parent.to_path_buf();
-            }
-        }
-    }
-    
+fn find_git_dir() -> Option<PathBuf> {
+    let cwd = env::current_dir().ok()?;
+    cwd.ancestors()
+        .map(|dir| dir.join(".git"))
+        .find(|git| git.is_dir())
 }

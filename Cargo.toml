@@ -6,6 +6,5 @@ edition = "2024"
 rust-version = "1.91"
 
 [dependencies]
-crossterm = "0.28"                               # terminal manipulation
-ctrlc = "3.5.1"
-nix = { version = "0.30.1", features = ["signal", "process"] }
+crossterm = "0.28" # terminal manipulation
+nix = { version = "0.30.1", features = ["signal", "process", "term"] }
