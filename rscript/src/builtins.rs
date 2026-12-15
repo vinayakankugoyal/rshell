@@ -1,0 +1,227 @@
+use std::io::{self, Write};
+use std::process::Command;
+
+use crate::env::Env;
+use crate::eval::{EvalError, call_function, type_name};
+use crate::value::Value;
+
+/// Register all builtin functions into the given environment.
+pub fn register(env: &mut Env) {
+    let names = [
+        "print", "println", "input",
+        "len", "head", "tail", "push", "map", "filter", "reduce",
+        "keys", "values", "has",
+        "type_of", "to_string", "to_number",
+        "exec",
+    ];
+    for name in names {
+        env.set(name.to_string(), Value::BuiltinFn(name.to_string()));
+    }
+}
+
+/// Dispatch a builtin call by name.
+pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, EvalError> {
+    match name {
+        // I/O
+        "print" => {
+            check_arity(name, &args, 1)?;
+            print!("{}", args[0]);
+            io::stdout().flush().ok();
+            Ok(Value::Nil)
+        }
+        "println" => {
+            check_arity(name, &args, 1)?;
+            println!("{}", args[0]);
+            Ok(Value::Nil)
+        }
+        "input" => {
+            if args.len() == 1 {
+                print!("{}", args[0]);
+                io::stdout().flush().ok();
+            }
+            let mut line = String::new();
+            io::stdin()
+                .read_line(&mut line)
+                .map_err(|e| EvalError(format!("input error: {}", e)))?;
+            Ok(Value::Str(line.trim_end_matches('\n').to_string()))
+        }
+
+        // List operations
+        "len" => {
+            check_arity(name, &args, 1)?;
+            match &args[0] {
+                Value::List(items) => Ok(Value::Number(items.len() as f64)),
+                Value::Str(s) => Ok(Value::Number(s.len() as f64)),
+                Value::Record(fields) => Ok(Value::Number(fields.len() as f64)),
+                _ => Err(EvalError(format!("len: expected list, string, or record, got {}", type_name(&args[0])))),
+            }
+        }
+        "head" => {
+            check_arity(name, &args, 1)?;
+            match &args[0] {
+                Value::List(items) => items
+                    .first()
+                    .cloned()
+                    .ok_or_else(|| EvalError("head: empty list".to_string())),
+                _ => Err(EvalError("head: expected list".to_string())),
+            }
+        }
+        "tail" => {
+            check_arity(name, &args, 1)?;
+            match &args[0] {
+                Value::List(items) => {
+                    if items.is_empty() {
+                        Err(EvalError("tail: empty list".to_string()))
+                    } else {
+                        Ok(Value::List(items[1..].to_vec()))
+                    }
+                }
+                _ => Err(EvalError("tail: expected list".to_string())),
+            }
+        }
+        "push" => {
+            check_arity(name, &args, 2)?;
+            match &args[0] {
+                Value::List(items) => {
+                    let mut new_list = items.clone();
+                    new_list.push(args[1].clone());
+                    Ok(Value::List(new_list))
+                }
+                _ => Err(EvalError("push: expected list as first argument".to_string())),
+            }
+        }
+        "map" => {
+            check_arity(name, &args, 2)?;
+            match &args[0] {
+                Value::List(items) => {
+                    let func = &args[1];
+                    let results: Result<Vec<Value>, _> = items
+                        .iter()
+                        .map(|item| call_function(func, vec![item.clone()]))
+                        .collect();
+                    Ok(Value::List(results?))
+                }
+                _ => Err(EvalError("map: expected list as first argument".to_string())),
+            }
+        }
+        "filter" => {
+            check_arity(name, &args, 2)?;
+            match &args[0] {
+                Value::List(items) => {
+                    let func = &args[1];
+                    let mut results = Vec::new();
+                    for item in items {
+                        let keep = call_function(func, vec![item.clone()])?;
+                        if matches!(keep, Value::Boolean(true)) {
+                            results.push(item.clone());
+                        }
+                    }
+                    Ok(Value::List(results))
+                }
+                _ => Err(EvalError("filter: expected list as first argument".to_string())),
+            }
+        }
+        "reduce" => {
+            check_arity(name, &args, 3)?;
+            match &args[0] {
+                Value::List(items) => {
+                    let init = &args[1];
+                    let func = &args[2];
+                    let mut acc = init.clone();
+                    for item in items {
+                        acc = call_function(func, vec![acc, item.clone()])?;
+                    }
+                    Ok(acc)
+                }
+                _ => Err(EvalError("reduce: expected list as first argument".to_string())),
+            }
+        }
+
+        // Record operations
+        "keys" => {
+            check_arity(name, &args, 1)?;
+            match &args[0] {
+                Value::Record(fields) => Ok(Value::List(
+                    fields.iter().map(|(k, _)| Value::Str(k.clone())).collect(),
+                )),
+                _ => Err(EvalError("keys: expected record".to_string())),
+            }
+        }
+        "values" => {
+            check_arity(name, &args, 1)?;
+            match &args[0] {
+                Value::Record(fields) => Ok(Value::List(
+                    fields.iter().map(|(_, v)| v.clone()).collect(),
+                )),
+                _ => Err(EvalError("values: expected record".to_string())),
+            }
+        }
+        "has" => {
+            check_arity(name, &args, 2)?;
+            match (&args[0], &args[1]) {
+                (Value::Record(fields), Value::Str(key)) => {
+                    Ok(Value::Boolean(fields.contains_key(key)))
+                }
+                _ => Err(EvalError("has: expected record and string".to_string())),
+            }
+        }
+
+        // Type helpers
+        "type_of" => {
+            check_arity(name, &args, 1)?;
+            Ok(Value::Str(type_name(&args[0]).to_string()))
+        }
+        "to_string" => {
+            check_arity(name, &args, 1)?;
+            Ok(Value::Str(format!("{}", args[0])))
+        }
+        "to_number" => {
+            check_arity(name, &args, 1)?;
+            match &args[0] {
+                Value::Number(n) => Ok(Value::Number(*n)),
+                Value::Str(s) => s
+                    .parse::<f64>()
+                    .map(Value::Number)
+                    .map_err(|_| EvalError(format!("to_number: cannot parse '{}'", s))),
+                Value::Boolean(b) => Ok(Value::Number(if *b { 1.0 } else { 0.0 })),
+                _ => Err(EvalError(format!("to_number: cannot convert {}", type_name(&args[0])))),
+            }
+        }
+
+        // Shell interop
+        "exec" => {
+            if args.is_empty() {
+                return Err(EvalError("exec: expected at least 1 argument".to_string()));
+            }
+            let cmd = match &args[0] {
+                Value::Str(s) => s.clone(),
+                _ => return Err(EvalError("exec: command must be a string".to_string())),
+            };
+            let cmd_args: Vec<String> = args[1..]
+                .iter()
+                .map(|a| format!("{}", a))
+                .collect();
+            let output = Command::new(&cmd)
+                .args(&cmd_args)
+                .output()
+                .map_err(|e| EvalError(format!("exec: {}", e)))?;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            Ok(Value::Str(stdout.trim_end_matches('\n').to_string()))
+        }
+
+        _ => Err(EvalError(format!("unknown builtin: {}", name))),
+    }
+}
+
+fn check_arity(name: &str, args: &[Value], expected: usize) -> Result<(), EvalError> {
+    if args.len() != expected {
+        Err(EvalError(format!(
+            "{}: expected {} argument(s), got {}",
+            name,
+            expected,
+            args.len()
+        )))
+    } else {
+        Ok(())
+    }
+}

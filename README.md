@@ -50,6 +50,15 @@ A custom shell implementation written in Rust with modern features.
 - `jobs` - List stopped jobs
 - `fg [JOB]` - Resume a stopped job (the most recent one by default)
 
+## Repository Layout
+
+This is a Cargo workspace with two crates:
+
+- `src/` - **rshell**, the shell itself (the root package)
+- `rscript/` - **rscript**, a small functional scripting language that rshell
+  will embed. It also has its own REPL: `cargo run -p rscript`, or run a file
+  with `cargo run -p rscript -- rscript/test.rsc`
+
 ## Building and Running
 
 ### With Nix
@@ -81,9 +90,9 @@ cargo build --release
 ## Testing
 
 ```bash
-cargo test                    # or: nix-shell --run 'cargo test'
-cargo clippy --all-targets    # lints
-cargo fmt --check             # formatting
+cargo test --workspace                    # or: nix-shell --run 'cargo test --workspace'
+cargo clippy --workspace --all-targets    # lints
+cargo fmt --all --check                   # formatting
 ```
 
 ## Installing as Your Shell
