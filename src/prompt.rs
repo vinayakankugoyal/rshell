@@ -5,6 +5,8 @@ use std::{
 
 use crossterm::style::{Color, Stylize};
 
+use crate::shell::Mode;
+
 const ARROW: &str = "\u{E0B0}"; // Powerline separator
 const BRANCH_ICON: &str = "\u{E0A0}"; // Powerline branch symbol
 
@@ -21,12 +23,20 @@ impl fmt::Display for Prompt {
 }
 
 impl Prompt {
-    pub fn current() -> Self {
+    pub fn current(mode: Mode) -> Self {
         let mut prompt = Prompt {
             text: String::new(),
             width: 0,
         };
         let dir_bg = Color::Blue;
+
+        let (symbol, mode_bg) = match mode {
+            Mode::Script => ("λ", Color::Green),
+            Mode::Command => ("$", Color::Yellow),
+        };
+        prompt.segment(&format!(" {symbol} "), Color::Black, mode_bg);
+        prompt.segment(ARROW, mode_bg, dir_bg);
+
         let dir = format!(" {} ", display_cwd());
         prompt.segment(&dir, Color::Black, dir_bg);
 

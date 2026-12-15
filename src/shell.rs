@@ -2,6 +2,7 @@
 //! redirects, and waiting for (or suspending) foreground jobs.
 
 use std::{
+    env,
     fs::{File, OpenOptions},
     io::{self, Write},
     mem,
@@ -23,8 +24,9 @@ use crate::{
     builtins,
     history::History,
     jobs::{Job, Jobs},
-    parser::{self, Redirect, SimpleCommand},
+    parser::{self, Redirect, SimpleCommand, Var},
 };
+use rscript::Value;
 
 /// Signals the shell ignores:
 /// - SIGINT, SIGQUIT, SIGTSTP (Ctrl+C, Ctrl+\, Ctrl+Z) should only affect the
@@ -59,11 +61,36 @@ fn restore_default_signals() -> io::Result<()> {
     Ok(())
 }
 
+/// How a line without a `!!` prefix is run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// As rscript (the default).
+    Script,
+    /// As a traditional shell command line. Toggled with a bare `!!`.
+    Command,
+}
+
+impl Mode {
+    fn toggled(self) -> Self {
+        match self {
+            Mode::Script => Mode::Command,
+            Mode::Command => Mode::Script,
+        }
+    }
+}
+
+/// Marks a line as a command, whatever the mode. Lines typed in command mode
+/// are saved to history with it, so recalling them in script mode still works.
+const COMMAND_PREFIX: &str = "!!";
+
 pub struct Shell {
     pub history: History,
     pub jobs: Jobs,
     /// Set by the `exit` builtin; the main loop stops once this is `Some`.
     pub exit_code: Option<i32>,
+    mode: Mode,
+    /// rscript's global scope: `let`s at the prompt live here.
+    script: rscript::Env,
 }
 
 /// Where the next command in a pipeline reads its stdin from.
@@ -90,13 +117,90 @@ impl Shell {
             history: History::new(),
             jobs: Jobs::new(),
             exit_code: None,
+            mode: Mode::Script,
+            script: rscript::global_env(),
         }
     }
 
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+        // In command mode, browse only command lines, shown without the prefix.
+        self.history
+            .set_view((mode == Mode::Command).then(|| format!("{COMMAND_PREFIX} ")));
+    }
+
+    /// How `line` is saved to history: what it would take to run it the same
+    /// way from either mode. `None` for lines not worth saving.
+    pub fn history_entry(&self, line: &str) -> Option<String> {
+        let line = line.trim();
+        if line.is_empty() || line == COMMAND_PREFIX {
+            None
+        } else if self.mode == Mode::Command && !line.starts_with(COMMAND_PREFIX) {
+            Some(format!("{COMMAND_PREFIX} {line}"))
+        } else {
+            Some(line.to_string())
+        }
+    }
+
+    /// Runs one line of input:
+    /// - `!!` on its own switches between script and command mode
+    /// - `!! cmd` runs `cmd` as a command in either mode
+    /// - anything else runs as rscript or as a command, depending on the mode
     pub fn run_line(&mut self, line: &str) {
-        match parser::parse(line) {
+        let line = line.trim();
+        if line == COMMAND_PREFIX {
+            self.set_mode(self.mode.toggled());
+        } else if let Some(command) = line.strip_prefix(COMMAND_PREFIX) {
+            self.run_command(command);
+        } else {
+            match self.mode {
+                Mode::Script => self.run_script(line),
+                Mode::Command => self.run_command(line),
+            }
+        }
+    }
+
+    fn run_script(&mut self, source: &str) {
+        match rscript::run(source, &self.script) {
+            Ok(Value::Nil) => {}
+            Ok(value) => println!("{value}"),
+            Err(e) => eprintln!("{e}"),
+        }
+    }
+
+    fn run_command(&mut self, line: &str) {
+        // Bound first: the closure borrows `self`, which `run_pipeline` needs mutably.
+        let parsed = parser::parse(line, &|var| self.expand(var));
+        match parsed {
             Ok(pipeline) => self.run_pipeline(&pipeline),
             Err(e) => eprintln!("{e}"),
+        }
+    }
+
+    /// Turns `$name` / `$(expr)` into command arguments.
+    fn expand(&self, var: Var) -> Result<Vec<String>, String> {
+        let value = match var {
+            Var::Name(name) => match self.script.get(&name) {
+                Some(value) => value,
+                // Not an rscript variable: fall back to the environment, so
+                // things like `$HOME` and `$EDITOR` keep working.
+                None => {
+                    return env::var(&name)
+                        .map(|value| vec![value])
+                        .map_err(|_| format!("${name}: undefined variable"));
+                }
+            },
+            Var::Expr(source) => {
+                rscript::run(&source, &self.script).map_err(|e| format!("$({source}): {e}"))?
+            }
+        };
+        match value {
+            Value::List(items) => items.iter().map(to_arg).collect(),
+            value => Ok(vec![to_arg(&value)?]),
         }
     }
 
@@ -179,6 +283,20 @@ impl Shell {
 
         drop(stdout); // Ends the borrow of `captured`.
         Ok(Input::Bytes(captured))
+    }
+}
+
+/// One command argument from an rscript value. Strings are used as they are;
+/// numbers and booleans as they print. Anything else has no obvious meaning
+/// as an argument, so it's an error rather than a guess.
+fn to_arg(value: &Value) -> Result<String, String> {
+    match value {
+        Value::Str(s) => Ok(s.clone()),
+        Value::Number(_) | Value::Boolean(_) => Ok(value.to_string()),
+        other => Err(format!(
+            "a {} can't be used as a command argument",
+            rscript::eval::type_name(other)
+        )),
     }
 }
 

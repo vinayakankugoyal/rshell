@@ -2,6 +2,34 @@
 
 A custom shell implementation written in Rust with modern features.
 
+## Two Modes
+
+rshell runs [rscript](rscript/), a small functional language, by default. Shell
+commands are one `!!` away:
+
+```
+ λ  ~/projects/rshell  let dir = "src"
+ λ  ~/projects/rshell  let fib = fn(n) -> if n <= 1 then n else fib(n - 1) + fib(n - 2)
+ λ  ~/projects/rshell  fib(20)
+6765
+ λ  ~/projects/rshell  !! ls -la $dir        # one command
+ λ  ~/projects/rshell  !!                    # switch to command mode
+ $  ~/projects/rshell  git status
+ $  ~/projects/rshell  wc -l $dir/*.rs        # $variables still work
+ $  ~/projects/rshell  !!                    # back to rscript
+```
+
+- `!! cmd` runs `cmd` as a shell command, in either mode
+- `!!` on its own switches between script mode (`λ`) and command mode (`$`)
+- In commands, `$name` and `$(expression)` insert rscript values. A list on
+  its own becomes one argument per item, with no word-splitting surprises:
+  `let files = ["a.txt", "my notes.txt"]` then `!! wc -l $files`.
+  Names that aren't rscript variables fall back to environment variables
+  (`$HOME`).
+- Command-mode lines are saved to history as `!! cmd`, so they run the same
+  way when recalled from either mode. In command mode, history and
+  suggestions only show command lines.
+
 ## Features
 
 - **Command Execution**: Run external commands and shell builtins
@@ -46,7 +74,7 @@ A custom shell implementation written in Rust with modern features.
   - `path -a DIR...` - Append directories to `$PATH`
   - `path -p DIR...` - Prepend directories to `$PATH`
   - `path -r DIR...` - Remove directories from `$PATH`
-- `source FILE` - Run each line of FILE as a command
+- `source FILE` - Run each line of FILE as if typed at the prompt (a `!!` in the file doesn't change your mode)
 - `jobs` - List stopped jobs
 - `fg [JOB]` - Resume a stopped job (the most recent one by default)
 

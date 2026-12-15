@@ -58,9 +58,12 @@ impl Shell {
         }
     }
 
-    /// Runs each line of `path` as a command. Blank lines and `#` comments are skipped.
+    /// Runs each line of `path` like a line typed at the prompt. Blank lines
+    /// and `#` comments are skipped. The file may switch modes with `!!`, but
+    /// you're back in your own mode afterwards.
     pub fn source_file(&mut self, path: &Path) -> io::Result<()> {
         let contents = fs::read_to_string(path)?;
+        let mode = self.mode();
         for line in contents.lines().map(str::trim) {
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -70,6 +73,7 @@ impl Shell {
                 break;
             }
         }
+        self.set_mode(mode);
         Ok(())
     }
 

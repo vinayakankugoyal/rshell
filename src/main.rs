@@ -30,10 +30,12 @@ fn main() {
     }
 
     while shell.exit_code.is_none() {
-        let prompt = Prompt::current();
+        let prompt = Prompt::current(shell.mode());
         match editor::read_line(&prompt, &mut shell.history) {
             Ok(ReadResult::Line(line)) => {
-                shell.history.push(&line);
+                if let Some(entry) = shell.history_entry(&line) {
+                    shell.history.push(&entry);
+                }
                 shell.run_line(&line);
             }
             Ok(ReadResult::Eof) => break,

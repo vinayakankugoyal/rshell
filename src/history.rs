@@ -12,6 +12,17 @@ pub struct History {
     saved_up_to: usize,
     /// Position while browsing with the arrow keys; `None` = not browsing.
     cursor: Option<usize>,
+    /// If set, browsing and suggestions only see entries starting with this,
+    /// and show them without it. See [`History::set_view`].
+    view: Option<String>,
+}
+
+/// `entry` as seen through `view`, or `None` if it's hidden.
+fn visible<'a>(view: &Option<String>, entry: &'a str) -> Option<&'a str> {
+    match view {
+        Some(prefix) => entry.strip_prefix(prefix.as_str()),
+        None => Some(entry),
+    }
 }
 
 impl History {
@@ -27,7 +38,25 @@ impl History {
             saved_up_to: entries.len(),
             entries,
             cursor: None,
+            view: None,
         }
+    }
+
+    /// Limits browsing and suggestions to entries starting with `prefix`,
+    /// shown without it. Command mode uses this to hide rscript lines (which
+    /// would fail as commands) and the `!! ` its own lines are saved with.
+    pub fn set_view(&mut self, prefix: Option<String>) {
+        self.view = prefix;
+        self.cursor = None;
+    }
+
+    /// The index of the closest visible entry in `indices`.
+    fn find_visible(&self, mut indices: impl Iterator<Item = usize>) -> Option<usize> {
+        indices.find(|&i| visible(&self.view, &self.entries[i]).is_some())
+    }
+
+    fn visible_at(&self, idx: usize) -> Option<&str> {
+        visible(&self.view, &self.entries[idx])
     }
 
     pub fn push(&mut self, command: &str) {
@@ -75,24 +104,25 @@ impl History {
 
     /// Up arrow: returns the previous entry, or `None` at the oldest one.
     pub fn previous(&mut self) -> Option<&str> {
-        let idx = match self.cursor {
-            None => self.entries.len().checked_sub(1)?,
-            Some(i) => i.checked_sub(1)?,
-        };
+        let end = self.cursor.unwrap_or(self.entries.len());
+        let idx = self.find_visible((0..end).rev())?;
         self.cursor = Some(idx);
-        Some(&self.entries[idx])
+        self.visible_at(idx)
     }
 
     /// Down arrow: returns the next entry, an empty line after the newest one,
     /// or `None` when not browsing.
     pub fn next(&mut self) -> Option<&str> {
-        let idx = self.cursor? + 1;
-        if idx < self.entries.len() {
-            self.cursor = Some(idx);
-            Some(&self.entries[idx])
-        } else {
-            self.cursor = None;
-            Some("")
+        let start = self.cursor? + 1;
+        match self.find_visible(start..self.entries.len()) {
+            Some(idx) => {
+                self.cursor = Some(idx);
+                self.visible_at(idx)
+            }
+            None => {
+                self.cursor = None;
+                Some("")
+            }
         }
     }
 
@@ -108,8 +138,8 @@ impl History {
         self.entries
             .iter()
             .rev()
+            .filter_map(|e| visible(&self.view, e))
             .find(|e| e.len() > prefix.len() && e.starts_with(prefix))
-            .map(String::as_str)
     }
 }
 
@@ -131,4 +161,48 @@ fn write_lines(file: File, lines: &[String]) -> io::Result<()> {
         writeln!(writer, "{line}")?;
     }
     writer.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn history(entries: &[&str]) -> History {
+        History {
+            file: None,
+            saved_up_to: entries.len(),
+            entries: entries.iter().map(|e| e.to_string()).collect(),
+            cursor: None,
+            view: None,
+        }
+    }
+
+    #[test]
+    fn browses_everything_without_a_view() {
+        let mut h = history(&["!! ls", "fib(3)", "!! git status"]);
+        assert_eq!(h.previous(), Some("!! git status"));
+        assert_eq!(h.previous(), Some("fib(3)"));
+        assert_eq!(h.previous(), Some("!! ls"));
+        assert_eq!(h.previous(), None);
+        assert_eq!(h.next(), Some("fib(3)"));
+    }
+
+    #[test]
+    fn view_hides_other_entries_and_strips_the_prefix() {
+        let mut h = history(&["!! ls", "fib(3)", "!! git status", "let x = 1"]);
+        h.set_view(Some("!! ".to_string()));
+        assert_eq!(h.previous(), Some("git status"));
+        assert_eq!(h.previous(), Some("ls"));
+        assert_eq!(h.previous(), None);
+        assert_eq!(h.next(), Some("git status"));
+        assert_eq!(h.next(), Some(""));
+    }
+
+    #[test]
+    fn suggestions_respect_the_view() {
+        let mut h = history(&["!! git status", "git_info()"]);
+        assert_eq!(h.suggest("git"), Some("git_info()"));
+        h.set_view(Some("!! ".to_string()));
+        assert_eq!(h.suggest("git"), Some("git status"));
+    }
 }
