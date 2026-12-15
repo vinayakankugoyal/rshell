@@ -1,33 +1,206 @@
+//! Turns rscript source into [`Expr`]s.
+//!
+//! Errors report the *furthest* point the parser reached, and what it
+//! expected there. Whenever the parser looks for something specific (an
+//! expression, a `)`, `then`, ...) and doesn't find it, it records that with
+//! [`expected`]. Many attempts fail on the way to a successful parse (is this
+//! a record or a block?), but those never get as far as the real mistake, so
+//! the furthest failure is almost always the one worth reporting.
+
+use std::{cell::RefCell, fmt, rc::Rc};
+
 use nom::{
     IResult, Parser,
     branch::alt,
     bytes::complete::{tag, take_while1},
     character::complete::{char, digit1, multispace0, multispace1},
+    error::{Error, ErrorKind},
     multi::separated_list0,
     sequence::delimited,
 };
 
-use std::{fmt, rc::Rc};
-
 use crate::ast::{BinOp, Expr, FnDef, UnaryOp};
 
-// ---------------------------------------------------------------------------
-// Top-level: program is a semicolon-separated sequence of statements
-// ---------------------------------------------------------------------------
+type Res<'a, O> = IResult<&'a str, O>;
 
 /// Parses a whole program into its top-level statements.
 pub fn parse(source: &str) -> Result<Vec<Expr>, ParseError> {
     // Comments become spaces, so the rest of the parser never sees them, and
     // error positions still match the original text.
-    let source = &blank_comments(source);
-    let rest = match parse_statements(source) {
+    let blanked = blank_comments(source);
+    FURTHEST.take(); // Forget the last parse's failures.
+    let rest = match parse_statements(&blanked) {
         Ok(("", statements)) => return Ok(statements),
         Ok((rest, _)) => rest,
         Err(nom::Err::Error(e) | nom::Err::Failure(e)) => e.input,
         Err(nom::Err::Incomplete(_)) => "",
     };
-    Err(ParseError::at(source, rest))
+
+    // Either the furthest recorded failure, or (if parsing stopped further
+    // along than that) the point where it stopped, with nothing expected.
+    let furthest = FURTHEST.take();
+    let (remaining, expected) = match furthest.remaining {
+        Some(remaining) if remaining <= rest.len() => (remaining, furthest.expected),
+        _ => (rest.len(), Vec::new()),
+    };
+    Err(ParseError::new(
+        source,
+        &blanked,
+        blanked.len() - remaining,
+        expected,
+    ))
 }
+
+// ---------------------------------------------------------------------------
+// Error reporting
+// ---------------------------------------------------------------------------
+
+/// The furthest position a parse failed at, and what it expected there.
+#[derive(Default)]
+struct Furthest {
+    /// How much input was left there (less left = further along).
+    remaining: Option<usize>,
+    /// Like "an expression" or "`)`", in the order first recorded.
+    expected: Vec<String>,
+}
+
+thread_local! {
+    // A parser function only gets its input, so this is how failures deep
+    // down reach `parse`. (Each thread parses one thing at a time.)
+    static FURTHEST: RefCell<Furthest> = RefCell::default();
+}
+
+/// Records that `what` was expected at `input`, if no failure so far got
+/// further. A failure at the same spot adds to what was expected there.
+fn expected(input: &str, what: &str) {
+    FURTHEST.with_borrow_mut(|furthest| match furthest.remaining {
+        Some(remaining) if input.len() > remaining => {} // Not as far.
+        Some(remaining) if input.len() == remaining => {
+            if !furthest.expected.iter().any(|e| e == what) {
+                furthest.expected.push(what.to_string());
+            }
+        }
+        _ => {
+            furthest.remaining = Some(input.len());
+            furthest.expected = vec![what.to_string()];
+        }
+    });
+}
+
+/// `parser`, recording that `what` was expected if it fails.
+fn expect<'a, O>(
+    what: &'static str,
+    mut parser: impl FnMut(&'a str) -> Res<'a, O>,
+) -> impl FnMut(&'a str) -> Res<'a, O> {
+    move |input| parser(input).inspect_err(|_| expected(input, what))
+}
+
+/// The exact text `token` (like `)` or `->`), recorded as expected if missing.
+fn token<'a>(token: &'static str) -> impl FnMut(&'a str) -> Res<'a, &'a str> {
+    move |input| tag(token)(input).inspect_err(|_| expected(input, &format!("`{token}`")))
+}
+
+/// The keyword `word` as a whole word: `if` doesn't match the start of `iffy`.
+fn keyword<'a>(word: &'static str) -> impl FnMut(&'a str) -> Res<'a, &'a str> {
+    move |input| {
+        let (rest, matched) = tag(word)(input)?;
+        match rest.starts_with(is_name_char) {
+            true => Err(error(input)),
+            false => Ok((rest, matched)),
+        }
+    }
+}
+
+/// A plain parse failure at `input`. What it means is recorded separately.
+fn error(input: &str) -> nom::Err<Error<&str>> {
+    nom::Err::Error(Error::new(input, ErrorKind::Verify))
+}
+
+/// Optional whitespace.
+fn ws(input: &str) -> Res<'_, &str> {
+    multispace0(input)
+}
+
+fn is_name_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Where parsing failed, what it expected there, and what it found instead.
+#[derive(Debug, PartialEq)]
+pub struct ParseError {
+    pub line: usize,
+    pub column: usize,
+    /// What would have been valid there, like "an expression" or "`)`".
+    /// Empty if the input just couldn't continue there.
+    pub expected: Vec<String>,
+    /// The text found there instead, or `None` at the end of the input.
+    pub found: Option<String>,
+    /// The line the error is on, shown with a `^` under the column.
+    pub source_line: String,
+}
+
+impl ParseError {
+    /// An error `offset` bytes into `blanked` (the source, comments blanked out).
+    fn new(source: &str, blanked: &str, offset: usize, expected: Vec<String>) -> Self {
+        let before = &blanked[..offset];
+        let line = before.matches('\n').count() + 1;
+        let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+        Self {
+            line,
+            column: before[line_start..].chars().count() + 1,
+            expected,
+            found: next_token(&blanked[offset..]),
+            // Show the original line, comments and all. Blanking keeps every
+            // character's line and column, so the `^` still lines up.
+            source_line: source.lines().nth(line - 1).unwrap_or("").to_string(),
+        }
+    }
+}
+
+/// The word, number or single symbol at the start of `text`.
+fn next_token(text: &str) -> Option<String> {
+    let text = text.trim_start();
+    let first = text.chars().next()?;
+    let token = match is_name_char(first) {
+        true => text.split(|c: char| !is_name_char(c)).next().unwrap_or(""),
+        false => &text[..first.len_utf8()],
+    };
+    Some(token.to_string())
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "line {}, column {}: ", self.line, self.column)?;
+        match (self.expected.as_slice(), &self.found) {
+            ([], Some(found)) => write!(f, "unexpected `{found}`")?,
+            ([], None) => write!(f, "unexpected end of input")?,
+            (expected, Some(found)) => write!(f, "expected {}, found `{found}`", one_of(expected))?,
+            (expected, None) => write!(f, "expected {}, but the input ended", one_of(expected))?,
+        }
+        // Then the line itself, with a `^` under the column. Copying tabs into
+        // the padding keeps it lined up however wide the terminal shows tabs.
+        let padding: String = self
+            .source_line
+            .chars()
+            .take(self.column - 1)
+            .map(|c| if c == '\t' { '\t' } else { ' ' })
+            .collect();
+        write!(f, "\n  {}\n  {padding}^", self.source_line)
+    }
+}
+
+/// "a", "a or b", "a, b or c".
+fn one_of(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [only] => only.clone(),
+        [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scanning without parsing
+// ---------------------------------------------------------------------------
 
 /// What's still open at the end of some source text. Lets a REPL tell that
 /// input continues on the next line, and an editor that the cursor is in a
@@ -131,91 +304,57 @@ fn blank_comments(source: &str) -> String {
     result
 }
 
-/// Where parsing stopped, and the text it couldn't make sense of.
-#[derive(Debug, PartialEq)]
-pub struct ParseError {
-    pub line: usize,
-    pub column: usize,
-    pub near: String,
-}
-
-impl ParseError {
-    /// `rest` is the unparsed end of `source`, so where it starts is where
-    /// the error is.
-    fn at(source: &str, rest: &str) -> Self {
-        let before = &source[..source.len() - rest.len()];
-        let line_start = before.rfind('\n').map_or(0, |i| i + 1);
-        Self {
-            line: before.matches('\n').count() + 1,
-            column: before[line_start..].chars().count() + 1,
-            near: rest.lines().next().unwrap_or("").chars().take(20).collect(),
-        }
-    }
-}
-
-impl fmt::Display for ParseError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "line {}, column {}: ", self.line, self.column)?;
-        if self.near.is_empty() {
-            write!(f, "unexpected end of input")
-        } else {
-            write!(f, "unexpected `{}`", self.near)
-        }
-    }
-}
+// ---------------------------------------------------------------------------
+// Statements: `statement; statement; ...`
+// ---------------------------------------------------------------------------
 
 /// Zero or more statements separated by `;`, with an optional trailing `;`.
 /// Used for whole programs and for `{ ... }` blocks.
-fn parse_statements(input: &str) -> IResult<&str, Vec<Expr>> {
-    let (mut input, _) = multispace0(input)?;
+fn parse_statements(input: &str) -> Res<'_, Vec<Expr>> {
+    let (mut input, _) = ws(input)?;
     let mut statements = Vec::new();
     while let Ok((rest, statement)) = parse_statement(input) {
         statements.push(statement);
-        let (rest, _) = multispace0(rest)?;
+        let (rest, _) = ws(rest)?;
         input = rest;
-        match char::<_, nom::error::Error<&str>>(';').parse(rest) {
-            Ok((rest, _)) => (input, _) = multispace0(rest)?,
+        match token(";")(rest) {
+            Ok((rest, _)) => (input, _) = ws(rest)?,
             Err(_) => break,
         }
     }
     Ok((input, statements))
 }
 
-fn parse_statement(input: &str) -> IResult<&str, Expr> {
-    let (input, _) = multispace0(input)?;
+fn parse_statement(input: &str) -> Res<'_, Expr> {
+    let (input, _) = ws(input)?;
     if let Ok(result) = parse_let(input) {
         return Ok(result);
     }
     parse_expr(input)
 }
 
-// ---------------------------------------------------------------------------
-// Let binding: let name = expr
-// ---------------------------------------------------------------------------
-
-fn parse_let(input: &str) -> IResult<&str, Expr> {
-    let (input, _) = tag::<&str, &str, nom::error::Error<&str>>("let")(input)?;
+/// `let name = expr`
+fn parse_let(input: &str) -> Res<'_, Expr> {
+    let (input, _) = keyword("let")(input)?;
     let (input, _) = multispace1(input)?;
-    let (input, name) = parse_ident_str(input)?;
-    let (input, _) = multispace0(input)?;
-    let (input, _) = char('=').parse(input)?;
+    let (input, name) = expect("a name", parse_name)(input)?;
+    let (input, _) = ws(input)?;
+    let (input, _) = token("=")(input)?;
     if input.starts_with('=') {
-        return Err(nom::Err::Error(nom::error::Error::new(
-            input,
-            nom::error::ErrorKind::Tag,
-        )));
+        // `let x == 1`: point at the extra `=`, the likely typo.
+        expected(input, "an expression");
+        return Err(error(input));
     }
-    let (input, _) = multispace0(input)?;
     let (input, value) = parse_expr(input)?;
     Ok((input, Expr::Let(name.to_string(), Box::new(value))))
 }
 
 // ---------------------------------------------------------------------------
-// Expression: if / fn / or-chain
+// Expressions: if / fn / pipes and operators
 // ---------------------------------------------------------------------------
 
-fn parse_expr(input: &str) -> IResult<&str, Expr> {
-    let (input, _) = multispace0(input)?;
+fn parse_expr(input: &str) -> Res<'_, Expr> {
+    let (input, _) = ws(input)?;
     if let Ok(result) = parse_if(input) {
         return Ok(result);
     }
@@ -225,21 +364,49 @@ fn parse_expr(input: &str) -> IResult<&str, Expr> {
     parse_pipe(input)
 }
 
+/// `if cond then a else b`
+fn parse_if(input: &str) -> Res<'_, Expr> {
+    let (input, _) = keyword("if")(input)?;
+    let (input, cond) = parse_or(input)?;
+    let (input, _) = ws(input)?;
+    let (input, _) = expect("`then`", keyword("then"))(input)?;
+    let (input, then_expr) = parse_expr(input)?;
+    let (input, _) = ws(input)?;
+    let (input, _) = expect("`else`", keyword("else"))(input)?;
+    let (input, else_expr) = parse_expr(input)?;
+    let if_expr = Expr::If(Box::new(cond), Box::new(then_expr), Box::new(else_expr));
+    Ok((input, if_expr))
+}
+
+/// `fn(a, b) -> body`
+fn parse_fn_def(input: &str) -> Res<'_, Expr> {
+    let (input, _) = keyword("fn")(input)?;
+    let (input, _) = ws(input)?;
+    let (input, _) = token("(")(input)?;
+    let (input, params) = separated_list0(
+        comma,
+        delimited(ws, expect("a parameter name", parse_name), ws),
+    )
+    .parse(input)?;
+    let (input, _) = token(")")(input)?;
+    let (input, _) = ws(input)?;
+    let (input, _) = token("->")(input)?;
+    let (input, body) = parse_expr(input)?;
+    let params = params.into_iter().map(String::from).collect();
+    Ok((input, Expr::Fn(Rc::new(FnDef { params, body }))))
+}
+
+/// A `,` between items, with any whitespace around it.
+fn comma(input: &str) -> Res<'_, char> {
+    delimited(ws, char(','), ws).parse(input)
+}
+
 /// `x |> f(a, b)` means `f(x, a, b)`, and `x |> f` means `f(x)`. It binds
 /// loosest of all operators, and chains left to right:
 /// `xs |> filter(keep) |> map(show)` is `map(filter(xs, keep), show)`.
-fn parse_pipe(input: &str) -> IResult<&str, Expr> {
+fn parse_pipe(input: &str) -> Res<'_, Expr> {
     let (mut input, mut left) = parse_or(input)?;
-    loop {
-        let arrow = delimited(
-            multispace0::<_, nom::error::Error<_>>,
-            tag("|>"),
-            multispace0,
-        )
-        .parse(input);
-        let Ok((rest, _)) = arrow else {
-            break;
-        };
+    while let Ok((rest, _)) = delimited(ws, tag("|>"), ws).parse(input) {
         let (rest, right) = parse_or(rest)?;
         left = match right {
             Expr::Call(func, mut args) => {
@@ -253,281 +420,117 @@ fn parse_pipe(input: &str) -> IResult<&str, Expr> {
     Ok((input, left))
 }
 
-fn parse_if(input: &str) -> IResult<&str, Expr> {
-    let (input, _) = tag::<&str, &str, nom::error::Error<&str>>("if")(input)?;
-    let (input, _) = multispace1(input)?;
-    let (input, cond) = parse_or(input)?;
-    let (input, _) = multispace0(input)?;
-    let (input, _) = tag::<&str, &str, nom::error::Error<&str>>("then")(input)?;
-    let (input, _) = multispace1(input)?;
-    let (input, then_expr) = parse_expr(input)?;
-    let (input, _) = multispace0(input)?;
-    let (input, _) = tag::<&str, &str, nom::error::Error<&str>>("else")(input)?;
-    let (input, _) = multispace1(input)?;
-    let (input, else_expr) = parse_expr(input)?;
-    Ok((
+/// One level of left-associative binary operators: `operand (op operand)*`.
+/// `operators` pairs each operator's text with what it means; longer ones
+/// that start with the same character (`<=` before `<`) must come first.
+fn binary<'a>(
+    input: &'a str,
+    operand: fn(&str) -> Res<'_, Expr>,
+    operators: &[(&'static str, BinOp)],
+) -> Res<'a, Expr> {
+    let (mut input, mut left) = operand(input)?;
+    'operators: loop {
+        let (after_ws, _) = ws(input)?;
+        for (text, op) in operators {
+            let Ok((rest, _)) = tag::<_, _, Error<&str>>(*text)(after_ws) else {
+                continue;
+            };
+            // Word operators need a word boundary: `orange` isn't `or ange`.
+            if text.starts_with(is_name_char) && rest.starts_with(is_name_char) {
+                continue;
+            }
+            let (rest, right) = operand(rest)?;
+            left = Expr::Binary(Box::new(left), op.clone(), Box::new(right));
+            input = rest;
+            continue 'operators;
+        }
+        return Ok((input, left));
+    }
+}
+
+fn parse_or(input: &str) -> Res<'_, Expr> {
+    binary(input, parse_and, &[("or", BinOp::Or)])
+}
+
+fn parse_and(input: &str) -> Res<'_, Expr> {
+    binary(input, parse_equality, &[("and", BinOp::And)])
+}
+
+fn parse_equality(input: &str) -> Res<'_, Expr> {
+    binary(
         input,
-        Expr::If(Box::new(cond), Box::new(then_expr), Box::new(else_expr)),
-    ))
-}
-
-fn parse_fn_def(input: &str) -> IResult<&str, Expr> {
-    let (input, _) = tag::<&str, &str, nom::error::Error<&str>>("fn")(input)?;
-    let (input, _) = multispace0(input)?;
-    let (input, _) = char('(').parse(input)?;
-    let (input, params) = separated_list0(
-        delimited(
-            multispace0::<_, nom::error::Error<_>>,
-            char(','),
-            multispace0::<_, nom::error::Error<_>>,
-        ),
-        parse_ident_str,
+        parse_comparison,
+        &[("==", BinOp::Eq), ("!=", BinOp::Neq)],
     )
-    .parse(input)?;
-    let (input, _) = multispace0(input)?;
-    let (input, _) = char(')').parse(input)?;
-    let (input, _) = multispace0(input)?;
-    let (input, _) = tag::<&str, &str, nom::error::Error<&str>>("->")(input)?;
-    let (input, _) = multispace0(input)?;
-    let (input, body) = parse_expr(input)?;
-    let params = params.into_iter().map(String::from).collect();
-    Ok((input, Expr::Fn(Rc::new(FnDef { params, body }))))
 }
 
-// ---------------------------------------------------------------------------
-// Binary operators by precedence (low → high)
-// ---------------------------------------------------------------------------
-
-fn parse_or(input: &str) -> IResult<&str, Expr> {
-    let (input, mut left) = parse_and(input)?;
-    let mut remaining = input;
-    loop {
-        let snap = remaining;
-        let Ok((input, _)) = multispace1::<_, nom::error::Error<_>>(remaining) else {
-            break;
-        };
-        let Ok((input, _)) = tag::<&str, &str, nom::error::Error<&str>>("or")(input) else {
-            break;
-        };
-        if input
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_')
-        {
-            remaining = snap;
-            break;
-        }
-        let (input, _) = multispace1::<_, nom::error::Error<_>>(input)?;
-        let (input, right) = parse_and(input)?;
-        left = Expr::Binary(Box::new(left), BinOp::Or, Box::new(right));
-        remaining = input;
-    }
-    Ok((remaining, left))
+fn parse_comparison(input: &str) -> Res<'_, Expr> {
+    let operators = [
+        ("<=", BinOp::Lte),
+        (">=", BinOp::Gte),
+        ("<", BinOp::Lt),
+        (">", BinOp::Gt),
+    ];
+    binary(input, parse_addition, &operators)
 }
 
-fn parse_and(input: &str) -> IResult<&str, Expr> {
-    let (input, mut left) = parse_equality(input)?;
-    let mut remaining = input;
-    loop {
-        let snap = remaining;
-        let Ok((input, _)) = multispace1::<_, nom::error::Error<_>>(remaining) else {
-            break;
-        };
-        let Ok((input, _)) = tag::<&str, &str, nom::error::Error<&str>>("and")(input) else {
-            break;
-        };
-        if input
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_')
-        {
-            remaining = snap;
-            break;
-        }
-        let (input, _) = multispace1::<_, nom::error::Error<_>>(input)?;
-        let (input, right) = parse_equality(input)?;
-        left = Expr::Binary(Box::new(left), BinOp::And, Box::new(right));
-        remaining = input;
-    }
-    Ok((remaining, left))
+fn parse_addition(input: &str) -> Res<'_, Expr> {
+    let operators = [("++", BinOp::Concat), ("+", BinOp::Add), ("-", BinOp::Sub)];
+    binary(input, parse_multiplication, &operators)
 }
 
-fn parse_equality(input: &str) -> IResult<&str, Expr> {
-    let (input, mut left) = parse_comparison(input)?;
-    let mut remaining = input;
-    loop {
-        let r = delimited(
-            multispace0::<_, nom::error::Error<_>>,
-            alt((tag("=="), tag("!="))),
-            multispace0::<_, nom::error::Error<_>>,
-        )
-        .parse(remaining);
-        match r {
-            Ok((input, op)) => {
-                let (input, right) = parse_comparison(input)?;
-                let binop = match op {
-                    "==" => BinOp::Eq,
-                    "!=" => BinOp::Neq,
-                    _ => unreachable!(),
-                };
-                left = Expr::Binary(Box::new(left), binop, Box::new(right));
-                remaining = input;
-            }
-            Err(_) => break,
-        }
-    }
-    Ok((remaining, left))
+fn parse_multiplication(input: &str) -> Res<'_, Expr> {
+    let operators = [("*", BinOp::Mul), ("/", BinOp::Div), ("%", BinOp::Mod)];
+    binary(input, parse_unary, &operators)
 }
 
-fn parse_comparison(input: &str) -> IResult<&str, Expr> {
-    let (input, mut left) = parse_addition(input)?;
-    let mut remaining = input;
-    let r = delimited(
-        multispace0::<_, nom::error::Error<_>>,
-        alt((tag("<="), tag(">="), tag("<"), tag(">"))),
-        multispace0::<_, nom::error::Error<_>>,
-    )
-    .parse(remaining);
-    if let Ok((input, op)) = r {
-        let (input, right) = parse_addition(input)?;
-        let binop = match op {
-            "<" => BinOp::Lt,
-            ">" => BinOp::Gt,
-            "<=" => BinOp::Lte,
-            ">=" => BinOp::Gte,
-            _ => unreachable!(),
-        };
-        left = Expr::Binary(Box::new(left), binop, Box::new(right));
-        remaining = input;
+/// `-x` and `!x`.
+fn parse_unary(input: &str) -> Res<'_, Expr> {
+    let (input, _) = ws(input)?;
+    if let Some(rest) = input.strip_prefix('!') {
+        let (rest, expr) = parse_unary(rest)?;
+        return Ok((rest, Expr::Unary(UnaryOp::Not, Box::new(expr))));
     }
-    Ok((remaining, left))
-}
-
-fn parse_addition(input: &str) -> IResult<&str, Expr> {
-    let (input, mut left) = parse_multiplication(input)?;
-    let mut remaining = input;
-    loop {
-        let r = delimited(
-            multispace0::<_, nom::error::Error<_>>,
-            alt((tag("++"), tag("+"), tag("-"))),
-            multispace0::<_, nom::error::Error<_>>,
-        )
-        .parse(remaining);
-        match r {
-            Ok((input, op)) => {
-                let (input, right) = parse_multiplication(input)?;
-                let binop = match op {
-                    "++" => BinOp::Concat,
-                    "+" => BinOp::Add,
-                    "-" => BinOp::Sub,
-                    _ => unreachable!(),
-                };
-                left = Expr::Binary(Box::new(left), binop, Box::new(right));
-                remaining = input;
-            }
-            Err(_) => break,
-        }
-    }
-    Ok((remaining, left))
-}
-
-fn parse_multiplication(input: &str) -> IResult<&str, Expr> {
-    let (input, mut left) = parse_unary(input)?;
-    let mut remaining = input;
-    loop {
-        let r = delimited(
-            multispace0::<_, nom::error::Error<_>>,
-            alt((tag("*"), tag("/"), tag("%"))),
-            multispace0::<_, nom::error::Error<_>>,
-        )
-        .parse(remaining);
-        match r {
-            Ok((input, op)) => {
-                let (input, right) = parse_unary(input)?;
-                let binop = match op {
-                    "*" => BinOp::Mul,
-                    "/" => BinOp::Div,
-                    "%" => BinOp::Mod,
-                    _ => unreachable!(),
-                };
-                left = Expr::Binary(Box::new(left), binop, Box::new(right));
-                remaining = input;
-            }
-            Err(_) => break,
-        }
-    }
-    Ok((remaining, left))
-}
-
-// ---------------------------------------------------------------------------
-// Unary: - !
-// ---------------------------------------------------------------------------
-
-fn parse_unary(input: &str) -> IResult<&str, Expr> {
-    let (input, _) = multispace0(input)?;
-    if let Ok((input, _)) = char::<&str, nom::error::Error<&str>>('!').parse(input) {
-        let (input, expr) = parse_unary(input)?;
-        return Ok((input, Expr::Unary(UnaryOp::Not, Box::new(expr))));
-    }
-    if input.starts_with('-') && input.len() > 1 && !input[1..].starts_with(' ') {
-        let (input, _) = char('-').parse(input)?;
-        let (input, expr) = parse_unary(input)?;
-        return Ok((input, Expr::Unary(UnaryOp::Neg, Box::new(expr))));
+    if let Some(rest) = input.strip_prefix('-')
+        && !rest.starts_with(char::is_whitespace)
+    {
+        let (rest, expr) = parse_unary(rest)?;
+        return Ok((rest, Expr::Unary(UnaryOp::Neg, Box::new(expr))));
     }
     parse_postfix(input)
 }
 
-// ---------------------------------------------------------------------------
-// Postfix: call (), field access ., index []
-// ---------------------------------------------------------------------------
-
-fn parse_postfix(input: &str) -> IResult<&str, Expr> {
-    let (input, mut expr) = parse_atom(input)?;
-    let mut remaining = input;
+/// What can follow a value: calls `f(x)`, fields `r.name`, indexes `xs[0]`.
+fn parse_postfix(input: &str) -> Res<'_, Expr> {
+    let (mut input, mut expr) = parse_atom(input)?;
     loop {
-        if let Ok((input, _)) = char::<&str, nom::error::Error<&str>>('(').parse(remaining) {
-            let (input, args) = separated_list0(
-                delimited(
-                    multispace0::<_, nom::error::Error<_>>,
-                    char(','),
-                    multispace0::<_, nom::error::Error<_>>,
-                ),
-                parse_expr,
-            )
-            .parse(input)?;
-            let (input, _) = multispace0(input)?;
-            let (input, _) = char(')').parse(input)?;
+        if let Some(rest) = input.strip_prefix('(') {
+            let (rest, args) = separated_list0(comma, delimited(ws, parse_expr, ws)).parse(rest)?;
+            let (rest, _) = token(")")(rest)?;
             expr = Expr::Call(Box::new(expr), args);
-            remaining = input;
-            continue;
-        }
-        if let Ok((input, _)) = char::<&str, nom::error::Error<&str>>('.').parse(remaining) {
-            let (input, field) = parse_ident_str(input)?;
+            input = rest;
+        } else if let Some(rest) = input.strip_prefix('.') {
+            let (rest, field) = expect("a field name", parse_name)(rest)?;
             expr = Expr::FieldAccess(Box::new(expr), field.to_string());
-            remaining = input;
-            continue;
-        }
-        if let Ok((input, _)) = char::<&str, nom::error::Error<&str>>('[').parse(remaining) {
-            let (input, _) = multispace0(input)?;
-            let (input, index) = parse_expr(input)?;
-            let (input, _) = multispace0(input)?;
-            let (input, _) = char(']').parse(input)?;
+            input = rest;
+        } else if let Some(rest) = input.strip_prefix('[') {
+            let (rest, index) = delimited(ws, parse_expr, ws).parse(rest)?;
+            let (rest, _) = token("]")(rest)?;
             expr = Expr::Index(Box::new(expr), Box::new(index));
-            remaining = input;
-            continue;
+            input = rest;
+        } else {
+            return Ok((input, expr));
         }
-        break;
     }
-    Ok((remaining, expr))
 }
 
 // ---------------------------------------------------------------------------
 // Atoms
 // ---------------------------------------------------------------------------
 
-fn parse_atom(input: &str) -> IResult<&str, Expr> {
-    let (input, _) = multispace0(input)?;
-    alt((
+fn parse_atom(input: &str) -> Res<'_, Expr> {
+    let (input, _) = ws(input)?;
+    let mut atom = alt((
         parse_number,
         parse_bool,
         parse_string,
@@ -538,47 +541,37 @@ fn parse_atom(input: &str) -> IResult<&str, Expr> {
         parse_block,
         parse_ident,
         parse_paren,
-    ))
-    .parse(input)
+    ));
+    atom.parse(input)
+        .inspect_err(|_| expected(input, "an expression"))
 }
 
-/// `{ statement; statement; ... }`
-fn parse_block(input: &str) -> IResult<&str, Expr> {
-    let (input, _) = char('{').parse(input)?;
-    let (input, statements) = parse_statements(input)?;
-    let (input, _) = char('}').parse(input)?;
-    Ok((input, Expr::Block(statements)))
+fn parse_number(input: &str) -> Res<'_, Expr> {
+    let (rest, whole) = digit1(input)?;
+    let Some(after_dot) = rest.strip_prefix('.') else {
+        return Ok((rest, Expr::Number(whole.parse().unwrap_or_default())));
+    };
+    let (rest, fraction) = expect("a digit after `.`", digit1)(after_dot)?;
+    let number = format!("{whole}.{fraction}").parse().unwrap_or_default();
+    Ok((rest, Expr::Number(number)))
 }
 
-fn parse_number(input: &str) -> IResult<&str, Expr> {
-    let (input, whole) = digit1(input)?;
-    if let Ok((input, _)) = char::<&str, nom::error::Error<&str>>('.').parse(input) {
-        let (input, frac) = digit1(input)?;
-        let num: f64 = format!("{}.{}", whole, frac).parse().unwrap();
-        Ok((input, Expr::Number(num)))
-    } else {
-        let num: f64 = whole.parse().unwrap();
-        Ok((input, Expr::Number(num)))
-    }
-}
-
-fn parse_bool(input: &str) -> IResult<&str, Expr> {
+fn parse_bool(input: &str) -> Res<'_, Expr> {
     // Read the whole word, so a name like `trueish` isn't `true` + `ish`.
-    let (rest, word) = take_while1(|c: char| c.is_alphanumeric() || c == '_')(input)?;
+    let (rest, word) = take_while1(is_name_char)(input)?;
     match word {
         "true" => Ok((rest, Expr::Boolean(true))),
         "false" => Ok((rest, Expr::Boolean(false))),
-        _ => Err(nom::Err::Error(nom::error::Error::new(
-            input,
-            nom::error::ErrorKind::Tag,
-        ))),
+        _ => Err(error(input)),
     }
 }
 
 /// `"text"`, with escapes `\"`, `\\`, `\n` and `\t`. A backslash before
 /// anything else is kept as it is, so `"C:\dir"` means what it looks like.
-fn parse_string(input: &str) -> IResult<&str, Expr> {
-    let (body, _) = char('"').parse(input)?;
+fn parse_string(input: &str) -> Res<'_, Expr> {
+    let Some(body) = input.strip_prefix('"') else {
+        return Err(error(input));
+    };
     let mut value = String::new();
     let mut chars = body.char_indices();
     while let Some((i, c)) = chars.next() {
@@ -597,86 +590,68 @@ fn parse_string(input: &str) -> IResult<&str, Expr> {
             c => value.push(c),
         }
     }
-    // No closing quote: report it where the string starts.
-    Err(nom::Err::Error(nom::error::Error::new(
-        input,
-        nom::error::ErrorKind::Char,
-    )))
+    // Ran out of input before the closing quote.
+    expected(&input[input.len()..], "`\"` to end the string");
+    Err(error(input))
 }
 
-fn parse_list(input: &str) -> IResult<&str, Expr> {
+/// `[a, b, c]`
+fn parse_list(input: &str) -> Res<'_, Expr> {
     let (input, _) = char('[').parse(input)?;
-    let (input, items) = separated_list0(
-        delimited(
-            multispace0::<_, nom::error::Error<_>>,
-            char(','),
-            multispace0::<_, nom::error::Error<_>>,
-        ),
-        delimited(
-            multispace0::<_, nom::error::Error<_>>,
-            parse_expr,
-            multispace0::<_, nom::error::Error<_>>,
-        ),
-    )
-    .parse(input)?;
-    let (input, _) = multispace0(input)?;
-    let (input, _) = char(']').parse(input)?;
+    let (input, items) = separated_list0(comma, delimited(ws, parse_expr, ws)).parse(input)?;
+    let (input, _) = token("]")(input)?;
     Ok((input, Expr::List(items)))
 }
 
-fn parse_record(input: &str) -> IResult<&str, Expr> {
+/// `{name: value, ...}`
+fn parse_record(input: &str) -> Res<'_, Expr> {
     let (input, _) = char('{').parse(input)?;
-    let (input, fields) = separated_list0(
-        delimited(
-            multispace0::<_, nom::error::Error<_>>,
-            char(','),
-            multispace0::<_, nom::error::Error<_>>,
-        ),
-        parse_record_field,
-    )
-    .parse(input)?;
-    let (input, _) = multispace0(input)?;
-    let (input, _) = char('}').parse(input)?;
+    let (input, fields) =
+        separated_list0(comma, delimited(ws, parse_record_field, ws)).parse(input)?;
+    let (input, _) = ws(input)?;
+    let (input, _) = token("}")(input)?;
     Ok((input, Expr::Record(fields)))
 }
 
-fn parse_record_field(input: &str) -> IResult<&str, (String, Expr)> {
-    let (input, _) = multispace0(input)?;
-    let (input, name) = parse_ident_str(input)?;
-    let (input, _) = multispace0(input)?;
-    let (input, _) = char(':').parse(input)?;
-    let (input, _) = multispace0(input)?;
+fn parse_record_field(input: &str) -> Res<'_, (String, Expr)> {
+    let (input, name) = parse_name(input)?;
+    let (input, _) = ws(input)?;
+    let (input, _) = token(":")(input)?;
     let (input, value) = parse_expr(input)?;
-    let (input, _) = multispace0(input)?;
     Ok((input, (name.to_string(), value)))
 }
 
-fn parse_ident(input: &str) -> IResult<&str, Expr> {
-    let (input, name) = parse_ident_str(input)?;
+/// `{ statement; statement; ... }`
+fn parse_block(input: &str) -> Res<'_, Expr> {
+    let (input, _) = char('{').parse(input)?;
+    let (input, statements) = parse_statements(input)?;
+    let (input, _) = token("}")(input)?;
+    Ok((input, Expr::Block(statements)))
+}
+
+/// `( expr )`
+fn parse_paren(input: &str) -> Res<'_, Expr> {
+    let (input, _) = char('(').parse(input)?;
+    let (input, expr) = delimited(ws, parse_expr, ws).parse(input)?;
+    let (input, _) = token(")")(input)?;
+    Ok((input, expr))
+}
+
+fn parse_ident(input: &str) -> Res<'_, Expr> {
+    let (input, name) = parse_name(input)?;
     Ok((input, Expr::Ident(name.to_string())))
 }
 
-fn parse_ident_str(input: &str) -> IResult<&str, &str> {
-    let (remaining, name) = take_while1(|c: char| c.is_alphanumeric() || c == '_')(input)?;
-    if !name.starts_with(|c: char| c.is_alphabetic() || c == '_') {
-        return Err(nom::Err::Error(nom::error::Error::new(
-            input,
-            nom::error::ErrorKind::Alpha,
-        )));
-    }
-    match name {
-        "let" | "if" | "then" | "else" | "fn" | "true" | "false" | "and" | "or" => Err(
-            nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Tag)),
-        ),
-        _ => Ok((remaining, name)),
-    }
-}
+const KEYWORDS: &[&str] = &[
+    "let", "if", "then", "else", "fn", "true", "false", "and", "or",
+];
 
-fn parse_paren(input: &str) -> IResult<&str, Expr> {
-    let (input, _) = char('(').parse(input)?;
-    let (input, _) = multispace0(input)?;
-    let (input, expr) = parse_expr(input)?;
-    let (input, _) = multispace0(input)?;
-    let (input, _) = char(')').parse(input)?;
-    Ok((input, expr))
+/// A variable, parameter or field name: letters, digits and `_`, not
+/// starting with a digit, and not a keyword.
+fn parse_name(input: &str) -> Res<'_, &str> {
+    let (rest, name) = take_while1(is_name_char)(input)?;
+    if name.starts_with(|c: char| c.is_ascii_digit()) || KEYWORDS.contains(&name) {
+        return Err(error(input));
+    }
+    Ok((rest, name))
 }

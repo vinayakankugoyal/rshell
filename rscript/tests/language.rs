@@ -108,17 +108,110 @@ fn empty_programs_are_nil() {
 }
 
 #[test]
-fn parse_errors_say_where() {
+fn parse_errors_point_at_the_mistake() {
     let Err(Error::Parse(e)) = rscript::run("let x = 1;\nlet y = )", &rscript::global_env()) else {
         panic!("expected a parse error");
     };
     let expected = ParseError {
         line: 2,
-        column: 1,
-        near: "let y = )".to_string(),
+        column: 9,
+        expected: vec!["an expression".to_string()],
+        found: Some(")".to_string()),
+        source_line: "let y = )".to_string(),
     };
     assert_eq!(e, expected);
-    assert_eq!(e.to_string(), "line 2, column 1: unexpected `let y = )`");
+    assert_eq!(
+        e.to_string(),
+        "line 2, column 9: expected an expression, found `)`\n  let y = )\n          ^"
+    );
+}
+
+/// Just the first line of the parse error for `source`.
+fn parse_error(source: &str) -> String {
+    match rscript::run(source, &rscript::global_env()) {
+        Err(Error::Parse(e)) => e.to_string().lines().next().unwrap().to_string(),
+        other => panic!("expected a parse error, got {other:?}"),
+    }
+}
+
+#[test]
+fn parse_errors_say_what_was_expected() {
+    let cases = [
+        (
+            "fib(1 +)",
+            "line 1, column 8: expected an expression, found `)`",
+        ),
+        (
+            "f(1, 2",
+            "line 1, column 7: expected `)`, but the input ended",
+        ),
+        (
+            "[1, 2",
+            "line 1, column 6: expected `]`, but the input ended",
+        ),
+        (
+            "if x then 1",
+            "line 1, column 12: expected `else`, but the input ended",
+        ),
+        (
+            "if x 1 else 2",
+            "line 1, column 6: expected `then`, found `1`",
+        ),
+        ("fn(a) a", "line 1, column 7: expected `->`, found `a`"),
+        (
+            "fn(a, 1) -> a",
+            "line 1, column 7: expected a parameter name, found `1`",
+        ),
+        ("let = 1", "line 1, column 5: expected a name, found `=`"),
+        ("let x 1", "line 1, column 7: expected `=`, found `1`"),
+        (
+            "let x == 1",
+            "line 1, column 8: expected an expression, found `=`",
+        ),
+        (
+            "r.",
+            "line 1, column 3: expected a field name, but the input ended",
+        ),
+        (
+            "1.",
+            "line 1, column 3: expected a digit after `.`, but the input ended",
+        ),
+        ("{a: 1, b 2}", "line 1, column 10: expected `:`, found `2`"),
+        (
+            "\"abc",
+            "line 1, column 5: expected `\"` to end the string, but the input ended",
+        ),
+        (
+            "let x = 1 let y = 2",
+            "line 1, column 11: expected `;`, found `let`",
+        ),
+        (
+            "{ 1 2 }",
+            "line 1, column 5: expected `;` or `}`, found `2`",
+        ),
+    ];
+    for (source, message) in cases {
+        assert_eq!(parse_error(source), message, "for {source:?}");
+    }
+}
+
+#[test]
+fn parse_errors_ignore_comments_but_show_them() {
+    let Err(Error::Parse(e)) = rscript::run("1 + # comment\n  * 2", &rscript::global_env()) else {
+        panic!("expected a parse error");
+    };
+    assert_eq!(
+        e.to_string(),
+        "line 2, column 3: expected an expression, found `*`\n    * 2\n    ^"
+    );
+}
+
+#[test]
+fn keywords_are_whole_words() {
+    // These start with `fn`, `if` and `or`, but are names.
+    assert_eq!(run("let fnord = fn(x) -> x; fnord(1)"), "1");
+    assert_eq!(run("let iffy = 2; iffy"), "2");
+    assert_eq!(run("let orange = 3; orange or 0"), "3");
 }
 
 #[test]
