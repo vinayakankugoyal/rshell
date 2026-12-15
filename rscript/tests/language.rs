@@ -164,3 +164,9 @@ fn host_functions_without_a_host_are_errors() {
         "error: bump: not available here"
     );
 }
+
+#[test]
+fn lines_splits_text_into_a_list() {
+    assert_eq!(run("lines(\"a\nb\n\")"), "[\"a\", \"b\"]");
+    assert_eq!(run("lines(\"\")"), "[]");
+}

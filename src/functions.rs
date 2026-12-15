@@ -4,7 +4,7 @@
 //! Unlike builtins, which print text, these return values you can keep
 //! working with: `filter(history(), fn(line) -> line != "ls")`.
 
-use std::{collections::HashMap, env, io, path::Path};
+use std::{collections::HashMap, env, fs, io, path::Path};
 
 use rscript::{Env, EvalError, Host, Value};
 
@@ -20,8 +20,10 @@ const FUNCTIONS: &[(&str, &str)] = &[
     ("cwd", "cwd()"),
     ("exit", "exit() or exit(code)"),
     ("fg", "fg() or fg(job_id)"),
+    ("files", "files() or files(dir)"),
     ("history", "history() or history(count)"),
     ("jobs", "jobs()"),
+    ("sh", "sh(command_line)"),
     ("source", "source(file)"),
     ("which", "which(program)"),
 ];
@@ -61,6 +63,9 @@ impl Host for Shell {
                 .resume_job(Some(*id as usize), &mut io::stdout())
                 .map(|()| Value::Nil),
 
+            ("files", []) => files("."),
+            ("files", [Str(dir)]) => files(dir),
+
             ("history", []) => Ok(strings(self.history.entries())),
             ("history", [Number(count)]) => {
                 let entries = self.history.entries();
@@ -79,6 +84,18 @@ impl Host for Shell {
                     })
                     .collect(),
             )),
+
+            ("sh", [Str(line)]) => self
+                .capture(line)
+                .map(|c| {
+                    record([
+                        ("ok", Value::Boolean(c.status == 0)),
+                        ("status", Number(c.status.into())),
+                        ("out", Str(c.out)),
+                        ("err", Str(c.err)),
+                    ])
+                })
+                .map_err(|e| format!("sh: {e}")),
 
             ("source", [Str(file)]) => self
                 .source_file(Path::new(file))
@@ -105,6 +122,52 @@ fn cwd() -> Result<Value, String> {
     env::current_dir()
         .map(|dir| Value::Str(dir.display().to_string()))
         .map_err(|e| format!("cwd: {}", error_message(&e)))
+}
+
+/// The entries of `dir`, sorted by name, as records:
+/// `{name, path, kind: "file"|"dir"|"link"|"other", size, ext, hidden}`.
+fn files(dir: &str) -> Result<Value, String> {
+    let error = |e: io::Error| format!("files: {dir}: {}", error_message(&e));
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir).map_err(error)? {
+        let entry = entry.map_err(error)?;
+        // `file_type` and `metadata` don't follow symlinks, so a link is a
+        // "link", not whatever it points to.
+        let file_type = entry.file_type().map_err(error)?;
+        let size = entry.metadata().map_err(error)?.len();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = match dir {
+            "." => name.clone(),
+            _ => Path::new(dir).join(&name).display().to_string(),
+        };
+        let kind = if file_type.is_symlink() {
+            "link"
+        } else if file_type.is_dir() {
+            "dir"
+        } else if file_type.is_file() {
+            "file"
+        } else {
+            "other"
+        };
+        let ext = Path::new(&name)
+            .extension()
+            .map_or(String::new(), |ext| ext.to_string_lossy().into_owned());
+        let sort_key = name.clone();
+        let file = record([
+            ("hidden", Value::Boolean(name.starts_with('.'))),
+            ("name", Value::Str(name)),
+            ("path", Value::Str(path)),
+            ("kind", Value::Str(kind.to_string())),
+            ("size", Value::Number(size as f64)),
+            ("ext", Value::Str(ext)),
+        ]);
+        files.push((sort_key, file));
+    }
+    // `read_dir` returns entries in no particular order.
+    files.sort_by(|(a, _), (b, _)| a.cmp(b));
+    Ok(Value::List(
+        files.into_iter().map(|(_, file)| file).collect(),
+    ))
 }
 
 fn strings(items: &[String]) -> Value {

@@ -22,6 +22,7 @@ pub fn register(env: &Env) {
         "keys",
         "values",
         "has",
+        "lines",
         "type_of",
         "to_string",
         "to_number",
@@ -192,6 +193,15 @@ pub fn call_builtin(name: &str, args: Vec<Value>, host: &mut dyn Host) -> Result
         "type_of" => {
             check_arity(name, &args, 1)?;
             Ok(Value::Str(type_name(&args[0]).to_string()))
+        }
+        "lines" => {
+            check_arity(name, &args, 1)?;
+            match &args[0] {
+                Value::Str(s) => Ok(Value::List(
+                    s.lines().map(|line| Value::Str(line.to_string())).collect(),
+                )),
+                _ => Err(EvalError("lines: expected string".to_string())),
+            }
         }
         "to_string" => {
             check_arity(name, &args, 1)?;

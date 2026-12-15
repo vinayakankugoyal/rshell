@@ -65,14 +65,23 @@ values instead of printing text:
 - `cd()`, `cd(dir)` - Change directory; returns the new one
 - `cwd()` - The current directory
 - `exit()`, `exit(code)` - Exit the shell
+- `files()`, `files(dir)` - Directory entries, as `{name, path, kind, size, ext, hidden}`
+  records; `kind` is `"file"`, `"dir"`, `"link"` or `"other"`
+- `sh(command_line)` - Run a command line and collect its output, as
+  `{ok, status, out, err}`. Ctrl+C still stops it.
 - `history()`, `history(count)` - Previous lines, as a list of strings
 - `jobs()` - Stopped jobs, as a list of `{id, command}` records
 - `fg()`, `fg(job_id)` - Resume a stopped job (the most recent one by default)
 - `source(file)` - Run each line of a file as if typed at the prompt
 - `which(program)` - Where `program` is on `$PATH`, or `nil`
 
-So you can write things like `map(jobs(), fn(j) -> j.command)` or
-`filter(history(20), fn(line) -> line != "ls")`.
+So you can write things like:
+
+```
+map(filter(files("src"), fn(f) -> f.size > 8000), fn(f) -> f.name)
+lines(sh("git branch --format=%(refname:short)").out)
+if sh("git diff --quiet").ok then "clean" else "dirty"
+```
 
 ## Builtin Commands
 

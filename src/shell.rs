@@ -4,7 +4,7 @@
 use std::{
     env,
     fs::{File, OpenOptions},
-    io::{self, Write},
+    io::{self, PipeReader, PipeWriter, Read, Write},
     mem,
     os::unix::process::CommandExt,
     process::{Child, ChildStdout, Command, Stdio},
@@ -104,11 +104,16 @@ enum Input {
 }
 
 pub enum JobOutcome {
-    Finished,
-    /// Killed by Ctrl+C.
-    Interrupted,
+    /// Every process ended. Holds the exit status of the last one.
+    Finished(i32),
     /// Suspended by Ctrl+Z. Holds the processes that haven't exited yet.
     Stopped(Vec<Pid>),
+}
+
+/// The exit status shells report for a process killed by signal `n` is
+/// 128 + n, so Ctrl+C (SIGINT, 2) is 130.
+const fn killed_by(signal: Signal) -> i32 {
+    128 + signal as i32
 }
 
 impl Shell {
@@ -191,7 +196,9 @@ impl Shell {
         // Bound first: the closure borrows `self`, which `run_pipeline` needs too.
         let parsed = parser::parse(line, &mut |var| self.expand(var));
         match parsed {
-            Ok(pipeline) => self.run_pipeline(&pipeline),
+            Ok(pipeline) => {
+                self.run_pipeline(&pipeline, &Outputs::default());
+            }
             Err(e) => eprintln!("{e}"),
         }
     }
@@ -219,13 +226,17 @@ impl Shell {
         }
     }
 
-    fn run_pipeline(&mut self, pipeline: &[SimpleCommand]) {
+    /// Runs `pipeline` in the foreground and returns its exit status (the last
+    /// command's), or `None` if it was stopped with Ctrl+Z.
+    fn run_pipeline(&mut self, pipeline: &[SimpleCommand], outputs: &Outputs) -> Option<i32> {
         // All processes of a pipeline share one process group, whose id is the
         // pid of the first process. That lets the terminal send Ctrl+C/Ctrl+Z
         // to the whole pipeline, and `fg` resume it as one job.
         let mut pgid: Option<Pid> = None;
         let mut pids = Vec::new();
         let mut input = Input::Terminal;
+        // Set if a stage couldn't start; the pipeline's status is then its status.
+        let mut failed = None;
 
         for (i, cmd) in pipeline.iter().enumerate() {
             let is_last = i + 1 == pipeline.len();
@@ -233,9 +244,10 @@ impl Shell {
             let stage_input = mem::replace(&mut input, Input::Terminal);
 
             let result = if builtins::is_builtin(&cmd.argv[0]) {
-                self.run_builtin_stage(cmd, is_last)
+                self.run_builtin_stage(cmd, is_last, outputs)
+                    .map_err(Failure::from)
             } else {
-                spawn(cmd, stage_input, is_last, pgid).map(|mut child| {
+                spawn(cmd, stage_input, is_last, pgid, outputs).map(|mut child| {
                     let pid = Pid::from_raw(child.id() as i32);
                     if pgid.is_none() {
                         pgid = Some(pid);
@@ -254,38 +266,102 @@ impl Shell {
 
             match result {
                 Ok(next) => input = next,
-                Err(e) => {
-                    eprintln!("{e}");
+                Err(failure) => {
+                    outputs.report(&failure.message);
+                    failed = Some(failure.status);
                     break; // Still wait for anything we already started, below.
                 }
             }
         }
 
-        let Some(pgid) = pgid else {
-            return; // Only builtins ran; nothing to wait for.
+        // Builtins don't have an exit status; count them as successful.
+        let last_is_builtin = pipeline
+            .last()
+            .is_some_and(|cmd| builtins::is_builtin(&cmd.argv[0]));
+        let status = match pgid {
+            None => 0, // Only builtins ran; nothing to wait for.
+            Some(pgid) => match run_in_foreground(pgid, &pids) {
+                JobOutcome::Finished(status) => status,
+                JobOutcome::Stopped(pids) => {
+                    let command = pipeline
+                        .iter()
+                        .map(|c| c.argv.join(" "))
+                        .collect::<Vec<_>>()
+                        .join(" | ");
+                    let id = self.jobs.add(pgid, pids, command.clone());
+                    report_stopped(id, &command);
+                    return None;
+                }
+            },
         };
-        if let JobOutcome::Stopped(pids) = run_in_foreground(pgid, &pids) {
-            let command = pipeline
-                .iter()
-                .map(|c| c.argv.join(" "))
-                .collect::<Vec<_>>()
-                .join(" | ");
-            let id = self.jobs.add(pgid, pids, command.clone());
-            report_stopped(id, &command);
-        }
+        Some(failed.unwrap_or(if last_is_builtin { 0 } else { status }))
+    }
+
+    /// Runs a command line like `run_command`, but collects its output instead
+    /// of showing it (for `sh()`). Fails if it can't be parsed or is stopped.
+    pub fn capture(&mut self, line: &str) -> Result<Captured, String> {
+        let pipeline = parser::parse(line, &mut |var| self.expand(var))?;
+
+        let (out_reader, out_writer) = io::pipe().map_err(|e| error_message(&e))?;
+        let (err_reader, err_writer) = io::pipe().map_err(|e| error_message(&e))?;
+        // Read while the pipeline runs: a pipe only buffers so much, so if we
+        // waited first, a command with lots of output would block writing to
+        // it, while we'd block waiting for the command. Deadlock.
+        let read_all = |mut reader: PipeReader| {
+            thread::spawn(move || {
+                let mut bytes = Vec::new();
+                // An error just means we get what was read up to there.
+                let _ = reader.read_to_end(&mut bytes);
+                bytes
+            })
+        };
+        let out_thread = read_all(out_reader);
+        let err_thread = read_all(err_reader);
+
+        let outputs = Outputs {
+            stdout: Some(out_writer),
+            stderr: Some(err_writer),
+        };
+        let status = self.run_pipeline(&pipeline, &outputs);
+        // Close our copies of the write ends. Once every process is done with
+        // theirs too, the readers see end-of-file and finish.
+        drop(outputs);
+
+        let Some(status) = status else {
+            // The readers finish when the job does; there's no one to give the
+            // output to then.
+            return Err("stopped, so its output is lost (see jobs())".to_string());
+        };
+        let text = |thread: thread::JoinHandle<Vec<u8>>| {
+            let bytes = thread.join().unwrap_or_default();
+            // Like `$(...)` in other shells, drop the trailing newline(s).
+            String::from_utf8_lossy(&bytes)
+                .trim_end_matches('\n')
+                .to_string()
+        };
+        Ok(Captured {
+            status,
+            out: text(out_thread),
+            err: text(err_thread),
+        })
     }
 
     /// Runs a builtin as one stage of a pipeline, returning its output as the
     /// next stage's input.
-    fn run_builtin_stage(&mut self, cmd: &SimpleCommand, is_last: bool) -> Result<Input, String> {
+    fn run_builtin_stage(
+        &mut self,
+        cmd: &SimpleCommand,
+        is_last: bool,
+        outputs: &Outputs,
+    ) -> Result<Input, String> {
         let mut captured = Vec::new();
         let mut stderr: Box<dyn Write> = match &cmd.stderr {
             Some(r) => Box::new(open_redirect(r)?),
-            None => Box::new(io::stderr()),
+            None => outputs.stderr()?,
         };
         let mut stdout: Box<dyn Write + '_> = match &cmd.stdout {
             Some(r) => Box::new(open_redirect(r)?),
-            None if is_last => Box::new(io::stdout()),
+            None if is_last => outputs.stdout()?,
             None => Box::new(&mut captured),
         };
 
@@ -293,11 +369,72 @@ impl Shell {
             .run_builtin(&cmd.argv, &mut stdout, &mut stderr)
             .and_then(|()| stdout.flush());
         if let Err(e) = result {
-            eprintln!("{}: {}", cmd.argv[0], error_message(&e));
+            let _ = writeln!(stderr, "{}: {}", cmd.argv[0], error_message(&e));
         }
 
         drop(stdout); // Ends the borrow of `captured`.
         Ok(Input::Bytes(captured))
+    }
+}
+
+/// A command line's collected output, from [`Shell::capture`].
+pub struct Captured {
+    pub status: i32,
+    pub out: String,
+    pub err: String,
+}
+
+/// Where a pipeline's output goes when it isn't redirected: the terminal
+/// (`None`), or pipes the shell reads from (for [`Shell::capture`]).
+#[derive(Default)]
+struct Outputs {
+    stdout: Option<PipeWriter>,
+    stderr: Option<PipeWriter>,
+}
+
+impl Outputs {
+    fn stdout(&self) -> Result<Box<dyn Write>, String> {
+        match &self.stdout {
+            Some(pipe) => Ok(Box::new(clone_pipe(pipe)?)),
+            None => Ok(Box::new(io::stdout())),
+        }
+    }
+
+    fn stderr(&self) -> Result<Box<dyn Write>, String> {
+        match &self.stderr {
+            Some(pipe) => Ok(Box::new(clone_pipe(pipe)?)),
+            None => Ok(Box::new(io::stderr())),
+        }
+    }
+
+    /// Shows an error message wherever this pipeline's errors go.
+    fn report(&self, message: &str) {
+        match &self.stderr {
+            Some(pipe) => {
+                // Writing needs `&mut` of a writer; here the writer is `&PipeWriter`
+                // itself (pipes, like files, can be written through a shared reference).
+                let mut pipe: &PipeWriter = pipe;
+                let _ = writeln!(pipe, "{message}");
+            }
+            None => eprintln!("{message}"),
+        }
+    }
+}
+
+fn clone_pipe(pipe: &PipeWriter) -> Result<PipeWriter, String> {
+    pipe.try_clone().map_err(|e| error_message(&e))
+}
+
+/// A pipeline stage that couldn't start, and the exit status that stands for.
+struct Failure {
+    message: String,
+    status: i32,
+}
+
+impl From<String> for Failure {
+    /// A general failure, like a redirect to a file that can't be created.
+    fn from(message: String) -> Self {
+        Failure { message, status: 1 }
     }
 }
 
@@ -322,7 +459,8 @@ fn spawn(
     input: Input,
     is_last: bool,
     pgid: Option<Pid>,
-) -> Result<Child, String> {
+    outputs: &Outputs,
+) -> Result<Child, Failure> {
     let name = &cmd.argv[0];
     let mut command = Command::new(name);
     command.args(&cmd.argv[1..]);
@@ -351,18 +489,36 @@ fn spawn(
         None if !is_last => {
             command.stdout(Stdio::piped());
         }
-        None => {}
+        None => {
+            if let Some(pipe) = &outputs.stdout {
+                command.stdout(clone_pipe(pipe)?);
+            }
+        }
     }
-    if let Some(r) = &cmd.stderr {
-        command.stderr(open_redirect(r)?);
+    match &cmd.stderr {
+        Some(r) => {
+            command.stderr(open_redirect(r)?);
+        }
+        None => {
+            if let Some(pipe) = &outputs.stderr {
+                command.stderr(clone_pipe(pipe)?);
+            }
+        }
     }
 
     // SAFETY: see `restore_default_signals`.
     unsafe { command.pre_exec(restore_default_signals) };
 
+    // The statuses other shells use: 127 "not found", 126 "can't run it".
     let mut child = command.spawn().map_err(|e| match e.kind() {
-        io::ErrorKind::NotFound if !name.contains('/') => format!("{name}: command not found"),
-        _ => format!("{name}: {}", error_message(&e)),
+        io::ErrorKind::NotFound if !name.contains('/') => Failure {
+            message: format!("{name}: command not found"),
+            status: 127,
+        },
+        _ => Failure {
+            message: format!("{name}: {}", error_message(&e)),
+            status: 126,
+        },
     })?;
 
     if let Some(bytes) = bytes_for_stdin {
@@ -400,11 +556,16 @@ fn give_terminal_to(pgid: Pid) {
 /// or the group is stopped with Ctrl+Z. Used both for new pipelines and `fg`.
 fn run_in_foreground(pgid: Pid, pids: &[Pid]) -> JobOutcome {
     give_terminal_to(pgid);
-    let mut outcome = JobOutcome::Finished;
+    // `pids` are in pipeline order, so the last status set is the last command's.
+    let mut outcome = JobOutcome::Finished(0);
+    let mut interrupted = false;
     for (i, &pid) in pids.iter().enumerate() {
         match wait_for(pid) {
-            ProcessOutcome::Exited => {}
-            ProcessOutcome::Interrupted => outcome = JobOutcome::Interrupted,
+            ProcessOutcome::Exited(status) => outcome = JobOutcome::Finished(status),
+            ProcessOutcome::Interrupted => {
+                interrupted = true;
+                outcome = JobOutcome::Finished(killed_by(Signal::SIGINT));
+            }
             ProcessOutcome::Stopped => {
                 // Ctrl+Z stops the whole group; earlier processes already exited.
                 outcome = JobOutcome::Stopped(pids[i..].to_vec());
@@ -414,7 +575,7 @@ fn run_in_foreground(pgid: Pid, pids: &[Pid]) -> JobOutcome {
     }
     give_terminal_to(getpgrp());
 
-    if let JobOutcome::Interrupted = outcome {
+    if interrupted {
         println!(); // Move past the "^C" the terminal echoed.
     }
     outcome
@@ -433,7 +594,9 @@ pub fn resume(job: &Job) -> io::Result<JobOutcome> {
 }
 
 enum ProcessOutcome {
-    Exited,
+    /// Ended, with this exit status.
+    Exited(i32),
+    /// Killed by Ctrl+C.
     Interrupted,
     Stopped,
 }
@@ -442,12 +605,15 @@ fn wait_for(pid: Pid) -> ProcessOutcome {
     loop {
         match waitpid(pid, Some(WaitPidFlag::WUNTRACED)) {
             Ok(WaitStatus::Stopped(..)) => return ProcessOutcome::Stopped,
+            Ok(WaitStatus::Exited(_, status)) => return ProcessOutcome::Exited(status),
             Ok(WaitStatus::Signaled(_, Signal::SIGINT, _)) => return ProcessOutcome::Interrupted,
-            Ok(WaitStatus::Exited(..) | WaitStatus::Signaled(..)) => return ProcessOutcome::Exited,
+            Ok(WaitStatus::Signaled(_, signal, _)) => {
+                return ProcessOutcome::Exited(killed_by(signal));
+            }
             // EINTR: interrupted by a signal before anything happened; try again.
             Ok(_) | Err(Errno::EINTR) => continue,
-            // ECHILD etc.: there's nothing (left) to wait for.
-            Err(_) => return ProcessOutcome::Exited,
+            // ECHILD etc.: there's nothing (left) to wait for, and no status to report.
+            Err(_) => return ProcessOutcome::Exited(0),
         }
     }
 }
