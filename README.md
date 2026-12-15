@@ -49,7 +49,7 @@ commands are one `!!` away:
 - **Command Execution**: Run external commands and shell builtins
 - **Command History**: Navigate through previous commands with up/down arrows; saved to `$HISTFILE` on exit
 - **History Suggestions**: Matching commands from history appear in gray (press right arrow or End to accept)
-- **Tab Completion**: Commands from your PATH and builtins, plus file and directory paths
+- **Tab Completion**: Commands from your PATH and builtins, file and directory paths, and rscript names
 - **Line Editing**: Move and edit anywhere in the command line (see key bindings below)
 - **I/O Redirection**: `>`, `>>`, `1>`, `1>>`, `2>`, `2>>`, per command in a pipeline
 - **Piping**: Chain multiple commands together with `|`, including builtins
@@ -67,7 +67,7 @@ commands are one `!!` away:
 | Backspace, Delete | Delete before / under the cursor |
 | Ctrl+W | Delete the word before the cursor |
 | Up / Down | Browse history |
-| Tab | Complete command or path |
+| Tab | Complete: commands and paths in command lines; rscript names, or paths inside strings, in script mode |
 | Ctrl+C | Discard the current line |
 | Ctrl+D | Exit (on an empty line) |
 

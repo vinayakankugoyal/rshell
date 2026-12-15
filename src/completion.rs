@@ -15,10 +15,71 @@ pub struct Completion {
     pub partial: String,
     /// Sorted, deduplicated. Directories end with `/`.
     pub candidates: Vec<String>,
+    /// Added after a single, complete (non-directory) match, like the space
+    /// after a command name, or the `"` that closes a string.
+    pub terminator: Option<char>,
 }
 
-/// Finds completions for the word that ends at the end of `line`.
-pub fn complete(line: &str) -> Completion {
+/// What the line being completed is.
+pub enum Context {
+    /// A command line (command mode, or inside a `!-` block).
+    Command,
+    /// rscript, with the names currently defined.
+    Script { names: Vec<String> },
+}
+
+const KEYWORDS: &[&str] = &[
+    "and", "else", "false", "fn", "if", "let", "or", "then", "true",
+];
+
+/// Finds completions for what ends at the end of `line`.
+pub fn complete(line: &str, context: &Context) -> Completion {
+    let names = match context {
+        Context::Command => return complete_command_line(line),
+        Context::Script { names } => names,
+    };
+    // `!! cmd` is a command line, even in script mode.
+    if let Some(command) = line.trim_start().strip_prefix("!!") {
+        return complete_command_line(command);
+    }
+
+    // An odd number of quotes means we're inside a string: probably a path,
+    // as in `files("sr`, or a command line, as in `sh("cat sr`. (rscript
+    // strings have no escapes, so counting quotes works.)
+    if line.matches('"').count() % 2 == 1 {
+        let start = line
+            .rfind(|c: char| c == '"' || c.is_whitespace())
+            .map_or(0, |i| i + 1);
+        let mut completion = complete_path_word(&line[start..], false);
+        completion.terminator = Some('"');
+        return completion;
+    }
+
+    let start = line
+        .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .map_or(0, |i| i + c_len(line, i));
+    let word = &line[start..];
+    let candidates: BTreeSet<String> = names
+        .iter()
+        .map(String::as_str)
+        .chain(KEYWORDS.iter().copied())
+        .filter(|name| name.starts_with(word))
+        .map(String::from)
+        .collect();
+    Completion {
+        partial: word.to_string(),
+        candidates: candidates.into_iter().collect(),
+        terminator: None,
+    }
+}
+
+/// The length of the character starting at byte `i` of `s`.
+fn c_len(s: &str, i: usize) -> usize {
+    s[i..].chars().next().map_or(1, char::len_utf8)
+}
+
+/// Finds completions for the word that ends at the end of a command line.
+fn complete_command_line(line: &str) -> Completion {
     let word_start = line
         .rfind(|c: char| c.is_whitespace() || c == '|' || c == '>')
         .map_or(0, |i| i + 1);
@@ -30,17 +91,23 @@ pub fn complete(line: &str) -> Completion {
         return Completion {
             candidates: complete_command(word),
             partial: word.to_string(),
+            terminator: Some(' '),
         };
     }
+    complete_path_word(word, is_command_position)
+}
 
+/// Completes `word` as a path, like `src/ma` → `src/main.rs`.
+fn complete_path_word(word: &str, executables_only: bool) -> Completion {
     // Split "src/ma" into directory "src/" and partial name "ma".
     let (dir, partial) = match word.rfind('/') {
         Some(i) => (&word[..=i], &word[i + 1..]),
         None => ("", word),
     };
     Completion {
-        candidates: complete_path(dir, partial, is_command_position),
+        candidates: complete_path(dir, partial, executables_only),
         partial: partial.to_string(),
+        terminator: Some(' '),
     }
 }
 
@@ -154,7 +221,7 @@ mod tests {
 
     #[test]
     fn completes_builtins_in_command_position() {
-        let c = complete("hist");
+        let c = complete("hist", &Context::Command);
         assert_eq!(c.partial, "hist");
         assert!(c.candidates.contains(&"history".to_string()));
     }
@@ -162,14 +229,48 @@ mod tests {
     #[test]
     fn completes_paths_relative_to_typed_directory() {
         // Run from the crate root, where `src/main.rs` exists.
-        let c = complete("cat src/ma");
+        let c = complete("cat src/ma", &Context::Command);
         assert_eq!(c.partial, "ma");
         assert_eq!(c.candidates, ["main.rs"]);
     }
 
     #[test]
     fn directories_get_trailing_slash() {
-        let c = complete("cd sr");
+        let c = complete("cd sr", &Context::Command);
         assert_eq!(c.candidates, ["src/"]);
+    }
+
+    fn script() -> Context {
+        Context::Script {
+            names: strings(&["files", "fib", "filter", "dir"]),
+        }
+    }
+
+    #[test]
+    fn script_mode_completes_names_and_keywords() {
+        let c = complete("map(fi", &script());
+        assert_eq!(c.partial, "fi");
+        assert_eq!(c.candidates, ["fib", "files", "filter"]);
+        assert_eq!(complete("1 + d", &script()).candidates, ["dir"]);
+        assert_eq!(complete("le", &script()).candidates, ["let"]);
+        assert_eq!(c.terminator, None);
+    }
+
+    #[test]
+    fn script_mode_completes_paths_inside_strings() {
+        let c = complete("sh(\"cat src/ma", &script());
+        assert_eq!(c.candidates, ["main.rs"]);
+
+        let c = complete("files(\"src/ma", &script());
+        assert_eq!(c.partial, "ma");
+        assert_eq!(c.candidates, ["main.rs"]);
+        assert_eq!(c.terminator, Some('"'));
+    }
+
+    #[test]
+    fn script_mode_completes_commands_after_bang_bang() {
+        let c = complete("!! hist", &script());
+        assert!(c.candidates.contains(&"history".to_string()));
+        assert_eq!(c.terminator, Some(' '));
     }
 }

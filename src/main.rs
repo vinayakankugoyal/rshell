@@ -58,7 +58,8 @@ fn read_input(shell: &mut Shell) -> Option<String> {
             true => Prompt::current(shell.mode()),
             false => Prompt::continuation(),
         };
-        match editor::read_line(&prompt, &mut shell.history) {
+        let context = shell.completion_context(&text);
+        match editor::read_line(&prompt, &mut shell.history, &context) {
             Ok(ReadResult::Line(line)) => {
                 text.push_str(&line);
                 if !shell.needs_more(&text) {

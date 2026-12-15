@@ -21,7 +21,7 @@ use nix::{
 };
 
 use crate::{
-    builtins, functions,
+    builtins, completion, functions,
     history::History,
     jobs::{Job, Jobs},
     parser::{self, Redirect, SimpleCommand, Var},
@@ -195,6 +195,18 @@ impl Shell {
         // In command mode, browse only command lines, shown without the prefix.
         self.history
             .set_view((mode == Mode::Command).then(|| format!("{COMMAND_PREFIX} ")));
+    }
+
+    /// What tab completion should treat the next line as, given the lines of
+    /// unfinished input before it (if any).
+    pub fn completion_context(&self, text_so_far: &str) -> completion::Context {
+        if self.mode == Mode::Command || parse_block(text_so_far).is_some() {
+            completion::Context::Command
+        } else {
+            completion::Context::Script {
+                names: self.script.names(),
+            }
+        }
     }
 
     /// Whether `text` is unfinished, so the next line should be added to it:

@@ -22,12 +22,17 @@ pub enum ReadResult {
 }
 
 /// Reads one line from the user, with editing.
-pub fn read_line(prompt: &Prompt, history: &mut History) -> io::Result<ReadResult> {
+pub fn read_line(
+    prompt: &Prompt,
+    history: &mut History,
+    context: &completion::Context,
+) -> io::Result<ReadResult> {
     let _raw = RawMode::enable()?;
     history.stop_browsing();
     let mut editor = LineEditor {
         prompt,
         history,
+        context,
         line: LineBuffer::default(),
         suggestion: None,
     };
@@ -68,6 +73,8 @@ impl Drop for RawMode {
 struct LineEditor<'a> {
     prompt: &'a Prompt,
     history: &'a mut History,
+    /// What kind of line this is, for tab completion.
+    context: &'a completion::Context,
     line: LineBuffer,
     /// Gray text after the cursor: the rest of a matching history entry.
     suggestion: Option<String>,
@@ -161,15 +168,17 @@ impl LineEditor<'_> {
         if !self.line.at_end() {
             return Ok(false);
         }
-        let completion = completion::complete(&self.line.text());
+        let completion = completion::complete(&self.line.text(), self.context);
         let typed = completion.partial.len();
 
         match completion.candidates.as_slice() {
             [] => return Ok(false),
             [only] => {
                 self.line.insert_str(&only[typed..]);
-                if !only.ends_with('/') {
-                    self.line.insert(' ');
+                if !only.ends_with('/')
+                    && let Some(terminator) = completion.terminator
+                {
+                    self.line.insert(terminator);
                 }
             }
             many => {
