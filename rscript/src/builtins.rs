@@ -6,16 +6,28 @@ use crate::eval::{EvalError, call_function, type_name};
 use crate::value::Value;
 
 /// Register all builtin functions into the given environment.
-pub fn register(env: &mut Env) {
+pub fn register(env: &Env) {
     let names = [
-        "print", "println", "input",
-        "len", "head", "tail", "push", "map", "filter", "reduce",
-        "keys", "values", "has",
-        "type_of", "to_string", "to_number",
+        "print",
+        "println",
+        "input",
+        "len",
+        "head",
+        "tail",
+        "push",
+        "map",
+        "filter",
+        "reduce",
+        "keys",
+        "values",
+        "has",
+        "type_of",
+        "to_string",
+        "to_number",
         "exec",
     ];
     for name in names {
-        env.set(name.to_string(), Value::BuiltinFn(name.to_string()));
+        env.set(name, Value::BuiltinFn(name.to_string()));
     }
 }
 
@@ -53,7 +65,10 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, EvalError> {
                 Value::List(items) => Ok(Value::Number(items.len() as f64)),
                 Value::Str(s) => Ok(Value::Number(s.len() as f64)),
                 Value::Record(fields) => Ok(Value::Number(fields.len() as f64)),
-                _ => Err(EvalError(format!("len: expected list, string, or record, got {}", type_name(&args[0])))),
+                _ => Err(EvalError(format!(
+                    "len: expected list, string, or record, got {}",
+                    type_name(&args[0])
+                ))),
             }
         }
         "head" => {
@@ -87,7 +102,9 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, EvalError> {
                     new_list.push(args[1].clone());
                     Ok(Value::List(new_list))
                 }
-                _ => Err(EvalError("push: expected list as first argument".to_string())),
+                _ => Err(EvalError(
+                    "push: expected list as first argument".to_string(),
+                )),
             }
         }
         "map" => {
@@ -101,7 +118,9 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, EvalError> {
                         .collect();
                     Ok(Value::List(results?))
                 }
-                _ => Err(EvalError("map: expected list as first argument".to_string())),
+                _ => Err(EvalError(
+                    "map: expected list as first argument".to_string(),
+                )),
             }
         }
         "filter" => {
@@ -118,7 +137,9 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, EvalError> {
                     }
                     Ok(Value::List(results))
                 }
-                _ => Err(EvalError("filter: expected list as first argument".to_string())),
+                _ => Err(EvalError(
+                    "filter: expected list as first argument".to_string(),
+                )),
             }
         }
         "reduce" => {
@@ -133,7 +154,9 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, EvalError> {
                     }
                     Ok(acc)
                 }
-                _ => Err(EvalError("reduce: expected list as first argument".to_string())),
+                _ => Err(EvalError(
+                    "reduce: expected list as first argument".to_string(),
+                )),
             }
         }
 
@@ -142,7 +165,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, EvalError> {
             check_arity(name, &args, 1)?;
             match &args[0] {
                 Value::Record(fields) => Ok(Value::List(
-                    fields.iter().map(|(k, _)| Value::Str(k.clone())).collect(),
+                    fields.keys().map(|k| Value::Str(k.clone())).collect(),
                 )),
                 _ => Err(EvalError("keys: expected record".to_string())),
             }
@@ -150,9 +173,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, EvalError> {
         "values" => {
             check_arity(name, &args, 1)?;
             match &args[0] {
-                Value::Record(fields) => Ok(Value::List(
-                    fields.iter().map(|(_, v)| v.clone()).collect(),
-                )),
+                Value::Record(fields) => Ok(Value::List(fields.values().cloned().collect())),
                 _ => Err(EvalError("values: expected record".to_string())),
             }
         }
@@ -184,7 +205,10 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, EvalError> {
                     .map(Value::Number)
                     .map_err(|_| EvalError(format!("to_number: cannot parse '{}'", s))),
                 Value::Boolean(b) => Ok(Value::Number(if *b { 1.0 } else { 0.0 })),
-                _ => Err(EvalError(format!("to_number: cannot convert {}", type_name(&args[0])))),
+                _ => Err(EvalError(format!(
+                    "to_number: cannot convert {}",
+                    type_name(&args[0])
+                ))),
             }
         }
 
@@ -197,10 +221,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, EvalError> {
                 Value::Str(s) => s.clone(),
                 _ => return Err(EvalError("exec: command must be a string".to_string())),
             };
-            let cmd_args: Vec<String> = args[1..]
-                .iter()
-                .map(|a| format!("{}", a))
-                .collect();
+            let cmd_args: Vec<String> = args[1..].iter().map(|a| format!("{}", a)).collect();
             let output = Command::new(&cmd)
                 .args(&cmd_args)
                 .output()

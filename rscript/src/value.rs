@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::fmt::Display;
+use std::rc::Rc;
 
-use crate::ast::Expr;
+use crate::ast::FnDef;
 use crate::env::Env;
 
 #[derive(Debug, Clone)]
@@ -11,10 +12,10 @@ pub enum Value {
     Str(String),
     List(Vec<Value>),
     Record(HashMap<String, Value>),
+    /// A function and the scope it was created in. Both are shared handles,
+    /// so copying a function value is cheap.
     Fn {
-        name: Option<String>,
-        params: Vec<String>,
-        body: Expr,
+        def: Rc<FnDef>,
         closure: Env,
     },
     BuiltinFn(String),
@@ -62,9 +63,7 @@ impl Display for Value {
                 }
                 write!(f, "}}")
             }
-            Value::Fn { params, .. } => {
-                write!(f, "fn({})", params.join(", "))
-            }
+            Value::Fn { def, .. } => write!(f, "fn({})", def.params.join(", ")),
             Value::BuiltinFn(name) => write!(f, "<builtin:{}>", name),
             Value::Nil => write!(f, "nil"),
         }

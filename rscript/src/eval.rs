@@ -1,5 +1,5 @@
-use std::collections::HashMap;
 use std::fmt;
+use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use crate::ast::{BinOp, Expr, UnaryOp};
 use crate::env::Env;
@@ -14,15 +14,24 @@ impl fmt::Display for EvalError {
     }
 }
 
-pub fn eval(expr: &Expr, env: &mut Env) -> Result<Value, EvalError> {
+/// Evaluates top-level statements directly in `env`, so their `let`s stay
+/// defined afterwards (e.g. between REPL lines). Returns the last value.
+pub fn eval_program(statements: &[Expr], env: &Env) -> Result<Value, EvalError> {
+    let mut result = Value::Nil;
+    for statement in statements {
+        result = eval(statement, env)?;
+    }
+    Ok(result)
+}
+
+pub fn eval(expr: &Expr, env: &Env) -> Result<Value, EvalError> {
     match expr {
         Expr::Number(n) => Ok(Value::Number(*n)),
         Expr::Boolean(b) => Ok(Value::Boolean(*b)),
         Expr::Str(s) => Ok(Value::Str(s.clone())),
 
         Expr::List(items) => {
-            let values: Result<Vec<Value>, _> =
-                items.iter().map(|item| eval(item, env)).collect();
+            let values: Result<Vec<Value>, _> = items.iter().map(|item| eval(item, env)).collect();
             Ok(Value::List(values?))
         }
 
@@ -36,32 +45,25 @@ pub fn eval(expr: &Expr, env: &mut Env) -> Result<Value, EvalError> {
 
         Expr::Ident(name) => env
             .get(name)
-            .cloned()
             .ok_or_else(|| EvalError(format!("undefined variable: {}", name))),
 
         Expr::Let(name, value_expr) => {
-            let mut value = eval(value_expr, env)?;
-            // If the value is a function definition then we 
-            // tell the function its new name, so that later
-            // we can do recusrion properly.
-            if let Value::Fn { name: ref mut fn_name, .. } = value {
-                *fn_name = Some(name.clone());
-            }
-            env.set(name.clone(), value);
+            let value = eval(value_expr, env)?;
+            env.set(name, value);
             Ok(Value::Nil)
         }
 
-        Expr::Fn(params, body) => Ok(Value::Fn {
-            name: None,
-            params: params.clone(),
-            body: *body.clone(),
+        // The closure is a handle to the current scope, not a copy of it, so
+        // the function sees its own `let` binding (recursion) and ones made
+        // after it (mutual recursion).
+        Expr::Fn(def) => Ok(Value::Fn {
+            def: Rc::clone(def),
             closure: env.clone(),
         }),
 
         Expr::Call(func_expr, arg_exprs) => {
             let func = eval(func_expr, env)?;
-            let args: Result<Vec<Value>, _> =
-                arg_exprs.iter().map(|arg| eval(arg, env)).collect();
+            let args: Result<Vec<Value>, _> = arg_exprs.iter().map(|arg| eval(arg, env)).collect();
             let args = args?;
             call_function(&func, args)
         }
@@ -134,41 +136,67 @@ pub fn eval(expr: &Expr, env: &mut Env) -> Result<Value, EvalError> {
             }
         }
 
-        Expr::Block(exprs) => {
-            let mut result = Value::Nil;
-            for expr in exprs {
-                result = eval(expr, env)?;
+        // A block gets its own scope, so its `let`s don't leak out.
+        Expr::Block(exprs) => eval_program(exprs, &env.extend()),
+    }
+}
+
+/// How deep rscript calls may nest before it's reported as an error. This
+/// only exists to catch runaway recursion; the stack itself can't run out
+/// (see `STACK_RED_ZONE`).
+const MAX_CALL_DEPTH: usize = 10_000;
+
+/// Each rscript call uses several (big) Rust stack frames, and running out of
+/// stack aborts the whole process; Rust can't catch it, and inside rshell it
+/// would kill the shell. So before each call, if less than this much stack is
+/// left, `stacker` continues on a fresh `STACK_SEGMENT` allocated on the heap.
+const STACK_RED_ZONE: usize = 256 * 1024;
+const STACK_SEGMENT: usize = 4 * 1024 * 1024;
+
+thread_local! {
+    static CALL_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Counts one level of call nesting while it's alive. Using `Drop` to undo
+/// the count means it's undone however the call ends, including with `?`.
+struct CallDepthGuard;
+
+impl CallDepthGuard {
+    fn enter() -> Result<Self, EvalError> {
+        CALL_DEPTH.with(|depth| {
+            if depth.get() >= MAX_CALL_DEPTH {
+                return Err(EvalError(format!(
+                    "too much recursion (more than {MAX_CALL_DEPTH} nested calls)"
+                )));
             }
-            Ok(result)
-        }
+            depth.set(depth.get() + 1);
+            Ok(CallDepthGuard)
+        })
+    }
+}
+
+impl Drop for CallDepthGuard {
+    fn drop(&mut self) {
+        CALL_DEPTH.with(|depth| depth.set(depth.get() - 1));
     }
 }
 
 pub fn call_function(func: &Value, args: Vec<Value>) -> Result<Value, EvalError> {
     match func {
-        Value::Fn {
-            name,
-            params,
-            body,
-            closure,
-        } => {
-            if args.len() != params.len() {
+        Value::Fn { def, closure } => {
+            if args.len() != def.params.len() {
                 return Err(EvalError(format!(
                     "expected {} arguments, got {}",
-                    params.len(),
+                    def.params.len(),
                     args.len()
                 )));
             }
-            let mut call_env = closure.extend();
-            // This is needed for recursion so that a function can
-            // call itself.
-            if let Some(fn_name) = name {
-                call_env.set(fn_name.clone(), func.clone());
+            let _depth = CallDepthGuard::enter()?;
+            let call_env = closure.extend();
+            for (param, arg) in def.params.iter().zip(args) {
+                call_env.set(param, arg);
             }
-            for (param, arg) in params.iter().zip(args.iter()) {
-                call_env.set(param.clone(), arg.clone());
-            }
-            eval(body, &mut call_env)
+            stacker::maybe_grow(STACK_RED_ZONE, STACK_SEGMENT, || eval(&def.body, &call_env))
         }
         Value::BuiltinFn(name) => crate::builtins::call_builtin(name, args),
         _ => Err(EvalError(format!("'{}' is not a function", func))),
@@ -202,9 +230,7 @@ fn eval_binary(op: &BinOp, left: &Value, right: &Value) -> Result<Value, EvalErr
         (BinOp::Mod, Value::Number(a), Value::Number(b)) => Ok(Value::Number(a % b)),
 
         // String concatenation with +
-        (BinOp::Add, Value::Str(a), Value::Str(b)) => {
-            Ok(Value::Str(format!("{}{}", a, b)))
-        }
+        (BinOp::Add, Value::Str(a), Value::Str(b)) => Ok(Value::Str(format!("{}{}", a, b))),
 
         // List concatenation with ++
         (BinOp::Concat, Value::List(a), Value::List(b)) => {

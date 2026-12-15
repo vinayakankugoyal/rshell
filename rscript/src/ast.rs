@@ -1,4 +1,4 @@
-use std::fmt::Display;
+use std::{fmt::Display, rc::Rc};
 
 #[derive(Debug, Clone)]
 pub enum Expr {
@@ -13,8 +13,8 @@ pub enum Expr {
     Ident(String),
     Let(String, Box<Expr>),
 
-    // Functions
-    Fn(Vec<String>, Box<Expr>),
+    // Functions. Shared, so turning one into a value doesn't copy its body.
+    Fn(Rc<FnDef>),
     Call(Box<Expr>, Vec<Expr>),
 
     // Operators
@@ -28,8 +28,14 @@ pub enum Expr {
     FieldAccess(Box<Expr>, String),
     Index(Box<Expr>, Box<Expr>),
 
-    // Sequencing
+    // Sequencing: `{ a; b; c }` evaluates to `c`. Its `let`s are local to it.
     Block(Vec<Expr>),
+}
+
+#[derive(Debug)]
+pub struct FnDef {
+    pub params: Vec<String>,
+    pub body: Expr,
 }
 
 #[derive(Debug, Clone)]
@@ -114,9 +120,7 @@ impl Display for Expr {
             }
             Expr::Ident(name) => write!(f, "{}", name),
             Expr::Let(name, value) => write!(f, "let {} = {}", name, value),
-            Expr::Fn(params, body) => {
-                write!(f, "fn({}) -> {}", params.join(", "), body)
-            }
+            Expr::Fn(def) => write!(f, "fn({}) -> {}", def.params.join(", "), def.body),
             Expr::Call(func, args) => {
                 write!(f, "{}(", func)?;
                 for (i, arg) in args.iter().enumerate() {
@@ -135,13 +139,14 @@ impl Display for Expr {
             Expr::FieldAccess(expr, field) => write!(f, "{}.{}", expr, field),
             Expr::Index(expr, index) => write!(f, "{}[{}]", expr, index),
             Expr::Block(exprs) => {
+                write!(f, "{{ ")?;
                 for (i, expr) in exprs.iter().enumerate() {
                     if i > 0 {
                         write!(f, "; ")?;
                     }
                     write!(f, "{}", expr)?;
                 }
-                Ok(())
+                write!(f, " }}")
             }
         }
     }

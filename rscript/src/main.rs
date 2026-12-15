@@ -1,117 +1,80 @@
-use std::io::{self, Write};
+use std::{
+    env, fs,
+    io::{self, Write},
+    process,
+};
 
-use rscript::builtins;
-use rscript::env::Env;
-use rscript::eval;
-use rscript::parser;
+use rscript::{Env, Value};
+
+const USAGE: &str = "Usage: rscript [file.rsc | -e \"expr\"]";
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<String> = env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let env = rscript::global_env();
 
-    let mut env = Env::new();
-    builtins::register(&mut env);
-
-    match args.len() {
-        1 => repl(&mut env),
-        2 => {
-            if args[1] == "-h" || args[1] == "--help" {
-                println!("Usage: rscript [file.rsc | -e \"expr\"]");
-            } else {
-                run_file(&args[1], &mut env);
+    match args.as_slice() {
+        [] => repl(&env),
+        ["-h" | "--help"] => println!("{USAGE}"),
+        ["-e", source] => run_or_exit(source, &env),
+        [path] => match fs::read_to_string(path) {
+            Ok(source) => run_or_exit(&source, &env),
+            Err(e) => {
+                eprintln!("error reading {path}: {e}");
+                process::exit(1);
             }
-        }
-        3 => {
-            if args[1] == "-e" {
-                run_string(&args[2], &mut env);
-            } else {
-                eprintln!("Usage: rscript [file.rsc | -e \"expr\"]");
-                std::process::exit(1);
-            }
-        }
+        },
         _ => {
-            eprintln!("Usage: rscript [file.rsc | -e \"expr\"]");
-            std::process::exit(1);
+            eprintln!("{USAGE}");
+            process::exit(1);
         }
     }
 }
 
-fn run_string(input: &str, env: &mut Env) {
-    match parser::parse_program(input) {
-        Ok((remaining, expr)) => {
-            if !remaining.trim().is_empty() {
-                eprintln!("parse error: unexpected '{}'", remaining.trim());
-                std::process::exit(1);
-            }
-            match eval::eval(&expr, env) {
-                Ok(val) => {
-                    if !matches!(val, rscript::value::Value::Nil) {
-                        println!("{}", val);
-                    }
-                }
-                Err(e) => {
-                    eprintln!("error: {}", e);
-                    std::process::exit(1);
-                }
-            }
+/// Runs `source` and prints its value; returns whether it succeeded.
+fn run_and_print(source: &str, env: &Env) -> bool {
+    match rscript::run(source, env) {
+        Ok(Value::Nil) => true,
+        Ok(value) => {
+            println!("{value}");
+            true
         }
         Err(e) => {
-            eprintln!("parse error: {}", e);
-            std::process::exit(1);
+            eprintln!("{e}");
+            false
         }
     }
 }
 
-fn run_file(path: &str, env: &mut Env) {
-    let source = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("error reading {}: {}", path, e);
-            std::process::exit(1);
-        }
-    };
-    run_string(&source, env);
+fn run_or_exit(source: &str, env: &Env) {
+    if !run_and_print(source, env) {
+        process::exit(1);
+    }
 }
 
-fn repl(env: &mut Env) {
+fn repl(env: &Env) {
     println!("rscript v0.1.0 — type an expression or :q to quit");
+    let mut line = String::new();
     loop {
         print!(">> ");
         io::stdout().flush().ok();
 
-        let mut line = String::new();
+        line.clear();
         match io::stdin().read_line(&mut line) {
             Ok(0) => break, // EOF
             Ok(_) => {}
             Err(e) => {
-                eprintln!("read error: {}", e);
+                eprintln!("read error: {e}");
                 break;
             }
         }
 
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line == ":q" || line == ":quit" {
-            break;
-        }
-
-        match parser::parse_program(line) {
-            Ok((remaining, expr)) => {
-                if !remaining.trim().is_empty() {
-                    eprintln!("parse error: unexpected '{}'", remaining.trim());
-                    continue;
-                }
-                match eval::eval(&expr, env) {
-                    Ok(val) => {
-                        if !matches!(val, rscript::value::Value::Nil) {
-                            println!("{}", val);
-                        }
-                    }
-                    Err(e) => eprintln!("error: {}", e),
-                }
+        match line.trim() {
+            "" => {}
+            ":q" | ":quit" => break,
+            source => {
+                run_and_print(source, env);
             }
-            Err(e) => eprintln!("parse error: {}", e),
         }
     }
 }

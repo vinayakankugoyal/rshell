@@ -7,43 +7,73 @@ use nom::{
     sequence::delimited,
 };
 
-use crate::ast::{BinOp, Expr, UnaryOp};
+use std::{fmt, rc::Rc};
+
+use crate::ast::{BinOp, Expr, FnDef, UnaryOp};
 
 // ---------------------------------------------------------------------------
 // Top-level: program is a semicolon-separated sequence of statements
 // ---------------------------------------------------------------------------
 
-pub fn parse_program(input: &str) -> IResult<&str, Expr> {
-    let (input, _) = multispace0(input)?;
-    let (input, first) = parse_statement(input)?;
-    let mut exprs = vec![first];
-    let mut remaining = input;
+/// Parses a whole program into its top-level statements.
+pub fn parse(source: &str) -> Result<Vec<Expr>, ParseError> {
+    let rest = match parse_statements(source) {
+        Ok(("", statements)) => return Ok(statements),
+        Ok((rest, _)) => rest,
+        Err(nom::Err::Error(e) | nom::Err::Failure(e)) => e.input,
+        Err(nom::Err::Incomplete(_)) => "",
+    };
+    Err(ParseError::at(source, rest))
+}
 
-    loop {
-        let (input, _) = multispace0(remaining)?;
-        match char::<&str, nom::error::Error<&str>>(';').parse(input) {
-            Ok((input, _)) => {
-                let (input, _) = multispace0(input)?;
-                if input.is_empty() {
-                    remaining = input;
-                    break;
-                }
-                let (input, stmt) = parse_statement(input)?;
-                exprs.push(stmt);
-                remaining = input;
-            }
-            Err(_) => {
-                remaining = input;
-                break;
-            }
+/// Where parsing stopped, and the text it couldn't make sense of.
+#[derive(Debug, PartialEq)]
+pub struct ParseError {
+    pub line: usize,
+    pub column: usize,
+    pub near: String,
+}
+
+impl ParseError {
+    /// `rest` is the unparsed end of `source`, so where it starts is where
+    /// the error is.
+    fn at(source: &str, rest: &str) -> Self {
+        let before = &source[..source.len() - rest.len()];
+        let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+        Self {
+            line: before.matches('\n').count() + 1,
+            column: before[line_start..].chars().count() + 1,
+            near: rest.lines().next().unwrap_or("").chars().take(20).collect(),
         }
     }
+}
 
-    if exprs.len() == 1 {
-        Ok((remaining, exprs.into_iter().next().unwrap()))
-    } else {
-        Ok((remaining, Expr::Block(exprs)))
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "line {}, column {}: ", self.line, self.column)?;
+        if self.near.is_empty() {
+            write!(f, "unexpected end of input")
+        } else {
+            write!(f, "unexpected `{}`", self.near)
+        }
     }
+}
+
+/// Zero or more statements separated by `;`, with an optional trailing `;`.
+/// Used for whole programs and for `{ ... }` blocks.
+fn parse_statements(input: &str) -> IResult<&str, Vec<Expr>> {
+    let (mut input, _) = multispace0(input)?;
+    let mut statements = Vec::new();
+    while let Ok((rest, statement)) = parse_statement(input) {
+        statements.push(statement);
+        let (rest, _) = multispace0(rest)?;
+        input = rest;
+        match char::<_, nom::error::Error<&str>>(';').parse(rest) {
+            Ok((rest, _)) => (input, _) = multispace0(rest)?,
+            Err(_) => break,
+        }
+    }
+    Ok((input, statements))
 }
 
 fn parse_statement(input: &str) -> IResult<&str, Expr> {
@@ -113,7 +143,11 @@ fn parse_fn_def(input: &str) -> IResult<&str, Expr> {
     let (input, _) = multispace0(input)?;
     let (input, _) = char('(').parse(input)?;
     let (input, params) = separated_list0(
-        delimited(multispace0::<_, nom::error::Error<_>>, char(','), multispace0::<_, nom::error::Error<_>>),
+        delimited(
+            multispace0::<_, nom::error::Error<_>>,
+            char(','),
+            multispace0::<_, nom::error::Error<_>>,
+        ),
         parse_ident_str,
     )
     .parse(input)?;
@@ -123,13 +157,8 @@ fn parse_fn_def(input: &str) -> IResult<&str, Expr> {
     let (input, _) = tag::<&str, &str, nom::error::Error<&str>>("->")(input)?;
     let (input, _) = multispace0(input)?;
     let (input, body) = parse_expr(input)?;
-    Ok((
-        input,
-        Expr::Fn(
-            params.iter().map(|s| s.to_string()).collect(),
-            Box::new(body),
-        ),
-    ))
+    let params = params.into_iter().map(String::from).collect();
+    Ok((input, Expr::Fn(Rc::new(FnDef { params, body }))))
 }
 
 // ---------------------------------------------------------------------------
@@ -194,8 +223,12 @@ fn parse_equality(input: &str) -> IResult<&str, Expr> {
     let (input, mut left) = parse_comparison(input)?;
     let mut remaining = input;
     loop {
-        let r = delimited(multispace0::<_, nom::error::Error<_>>, alt((tag("=="), tag("!="))), multispace0::<_, nom::error::Error<_>>)
-            .parse(remaining);
+        let r = delimited(
+            multispace0::<_, nom::error::Error<_>>,
+            alt((tag("=="), tag("!="))),
+            multispace0::<_, nom::error::Error<_>>,
+        )
+        .parse(remaining);
         match r {
             Ok((input, op)) => {
                 let (input, right) = parse_comparison(input)?;
@@ -269,8 +302,12 @@ fn parse_multiplication(input: &str) -> IResult<&str, Expr> {
     let (input, mut left) = parse_unary(input)?;
     let mut remaining = input;
     loop {
-        let r = delimited(multispace0::<_, nom::error::Error<_>>, alt((tag("*"), tag("/"), tag("%"))), multispace0::<_, nom::error::Error<_>>)
-            .parse(remaining);
+        let r = delimited(
+            multispace0::<_, nom::error::Error<_>>,
+            alt((tag("*"), tag("/"), tag("%"))),
+            multispace0::<_, nom::error::Error<_>>,
+        )
+        .parse(remaining);
         match r {
             Ok((input, op)) => {
                 let (input, right) = parse_unary(input)?;
@@ -317,7 +354,11 @@ fn parse_postfix(input: &str) -> IResult<&str, Expr> {
     loop {
         if let Ok((input, _)) = char::<&str, nom::error::Error<&str>>('(').parse(remaining) {
             let (input, args) = separated_list0(
-                delimited(multispace0::<_, nom::error::Error<_>>, char(','), multispace0::<_, nom::error::Error<_>>),
+                delimited(
+                    multispace0::<_, nom::error::Error<_>>,
+                    char(','),
+                    multispace0::<_, nom::error::Error<_>>,
+                ),
                 parse_expr,
             )
             .parse(input)?;
@@ -358,11 +399,22 @@ fn parse_atom(input: &str) -> IResult<&str, Expr> {
         parse_bool,
         parse_string,
         parse_list,
+        // A record's entries start with `name:`, so anything else in braces
+        // is a block. Trying the record first keeps `{}` an empty record.
         parse_record,
+        parse_block,
         parse_ident,
         parse_paren,
     ))
     .parse(input)
+}
+
+/// `{ statement; statement; ... }`
+fn parse_block(input: &str) -> IResult<&str, Expr> {
+    let (input, _) = char('{').parse(input)?;
+    let (input, statements) = parse_statements(input)?;
+    let (input, _) = char('}').parse(input)?;
+    Ok((input, Expr::Block(statements)))
 }
 
 fn parse_number(input: &str) -> IResult<&str, Expr> {
@@ -378,28 +430,16 @@ fn parse_number(input: &str) -> IResult<&str, Expr> {
 }
 
 fn parse_bool(input: &str) -> IResult<&str, Expr> {
-    if let Ok((input, _)) = tag::<&str, &str, nom::error::Error<&str>>("true")(input) {
-        if input
-            .chars()
-            .next()
-            .map_or(true, |c| !c.is_alphanumeric() && c != '_')
-        {
-            return Ok((input, Expr::Boolean(true)));
-        }
+    // Read the whole word, so a name like `trueish` isn't `true` + `ish`.
+    let (rest, word) = take_while1(|c: char| c.is_alphanumeric() || c == '_')(input)?;
+    match word {
+        "true" => Ok((rest, Expr::Boolean(true))),
+        "false" => Ok((rest, Expr::Boolean(false))),
+        _ => Err(nom::Err::Error(nom::error::Error::new(
+            input,
+            nom::error::ErrorKind::Tag,
+        ))),
     }
-    if let Ok((input, _)) = tag::<&str, &str, nom::error::Error<&str>>("false")(input) {
-        if input
-            .chars()
-            .next()
-            .map_or(true, |c| !c.is_alphanumeric() && c != '_')
-        {
-            return Ok((input, Expr::Boolean(false)));
-        }
-    }
-    Err(nom::Err::Error(nom::error::Error::new(
-        input,
-        nom::error::ErrorKind::Tag,
-    )))
 }
 
 fn parse_string(input: &str) -> IResult<&str, Expr> {
@@ -412,8 +452,16 @@ fn parse_string(input: &str) -> IResult<&str, Expr> {
 fn parse_list(input: &str) -> IResult<&str, Expr> {
     let (input, _) = char('[').parse(input)?;
     let (input, items) = separated_list0(
-        delimited(multispace0::<_, nom::error::Error<_>>, char(','), multispace0::<_, nom::error::Error<_>>),
-        delimited(multispace0::<_, nom::error::Error<_>>, parse_expr, multispace0::<_, nom::error::Error<_>>),
+        delimited(
+            multispace0::<_, nom::error::Error<_>>,
+            char(','),
+            multispace0::<_, nom::error::Error<_>>,
+        ),
+        delimited(
+            multispace0::<_, nom::error::Error<_>>,
+            parse_expr,
+            multispace0::<_, nom::error::Error<_>>,
+        ),
     )
     .parse(input)?;
     let (input, _) = multispace0(input)?;
@@ -424,7 +472,11 @@ fn parse_list(input: &str) -> IResult<&str, Expr> {
 fn parse_record(input: &str) -> IResult<&str, Expr> {
     let (input, _) = char('{').parse(input)?;
     let (input, fields) = separated_list0(
-        delimited(multispace0::<_, nom::error::Error<_>>, char(','), multispace0::<_, nom::error::Error<_>>),
+        delimited(
+            multispace0::<_, nom::error::Error<_>>,
+            char(','),
+            multispace0::<_, nom::error::Error<_>>,
+        ),
         parse_record_field,
     )
     .parse(input)?;
@@ -451,23 +503,16 @@ fn parse_ident(input: &str) -> IResult<&str, Expr> {
 
 fn parse_ident_str(input: &str) -> IResult<&str, &str> {
     let (remaining, name) = take_while1(|c: char| c.is_alphanumeric() || c == '_')(input)?;
-    if name
-        .chars()
-        .next()
-        .map_or(true, |c| !c.is_alphabetic() && c != '_')
-    {
+    if !name.starts_with(|c: char| c.is_alphabetic() || c == '_') {
         return Err(nom::Err::Error(nom::error::Error::new(
             input,
             nom::error::ErrorKind::Alpha,
         )));
     }
     match name {
-        "let" | "if" | "then" | "else" | "fn" | "true" | "false" | "and" | "or" => {
-            Err(nom::Err::Error(nom::error::Error::new(
-                input,
-                nom::error::ErrorKind::Tag,
-            )))
-        }
+        "let" | "if" | "then" | "else" | "fn" | "true" | "false" | "and" | "or" => Err(
+            nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Tag)),
+        ),
         _ => Ok((remaining, name)),
     }
 }
@@ -479,8 +524,4 @@ fn parse_paren(input: &str) -> IResult<&str, Expr> {
     let (input, _) = multispace0(input)?;
     let (input, _) = char(')').parse(input)?;
     Ok((input, expr))
-}
-
-pub fn parse(input: &str) -> IResult<&str, Expr> {
-    parse_program(input)
 }
