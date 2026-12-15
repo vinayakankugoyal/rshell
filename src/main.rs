@@ -31,20 +31,13 @@ fn main() {
     }
 
     while shell.exit_code.is_none() {
-        let prompt = Prompt::current(shell.mode());
-        match editor::read_line(&prompt, &mut shell.history) {
-            Ok(ReadResult::Line(line)) => {
-                if let Some(entry) = shell.history_entry(&line) {
-                    shell.history.push(&entry);
-                }
-                shell.run_line(&line);
-            }
-            Ok(ReadResult::Eof) => break,
-            Err(e) => {
-                eprintln!("rshell: {e}");
-                break;
-            }
+        let Some(text) = read_input(&mut shell) else {
+            break;
+        };
+        for entry in shell.history_entries(&text) {
+            shell.history.push(&entry);
         }
+        shell.run_line(&text);
     }
 
     if let Err(e) = shell.history.save() {
@@ -54,4 +47,34 @@ fn main() {
         );
     }
     process::exit(shell.exit_code.unwrap_or(0));
+}
+
+/// Reads one complete piece of input, which may take several lines (see
+/// [`Shell::needs_more`]). Returns `None` when it's time to exit.
+fn read_input(shell: &mut Shell) -> Option<String> {
+    let mut text = String::new();
+    loop {
+        let prompt = match text.is_empty() {
+            true => Prompt::current(shell.mode()),
+            false => Prompt::continuation(),
+        };
+        match editor::read_line(&prompt, &mut shell.history) {
+            Ok(ReadResult::Line(line)) => {
+                text.push_str(&line);
+                if !shell.needs_more(&text) {
+                    return Some(text);
+                }
+                text.push('\n');
+            }
+            // Ctrl+C throws away everything typed so far.
+            Ok(ReadResult::Interrupted) => return Some(String::new()),
+            // Ctrl+D in the middle of multi-line input cancels it; otherwise it exits.
+            Ok(ReadResult::Eof) if !text.is_empty() => return Some(String::new()),
+            Ok(ReadResult::Eof) => return None,
+            Err(e) => {
+                eprintln!("rshell: {e}");
+                return None;
+            }
+        }
+    }
 }

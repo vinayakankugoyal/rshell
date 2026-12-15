@@ -52,6 +52,16 @@ impl Prompt {
         prompt
     }
 
+    /// Shown while reading more lines of unfinished input.
+    pub fn continuation() -> Self {
+        let mut prompt = Prompt {
+            text: String::new(),
+            width: 0,
+        };
+        prompt.segment("  ... ", Color::DarkGrey, Color::Reset);
+        prompt
+    }
+
     fn segment(&mut self, text: &str, fg: Color, bg: Color) {
         self.text.push_str(&text.with(fg).on(bg).to_string());
         // `.len()` would count bytes; the terminal cares about characters.

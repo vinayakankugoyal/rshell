@@ -83,6 +83,55 @@ impl Mode {
 /// are saved to history with it, so recalling them in script mode still works.
 const COMMAND_PREFIX: &str = "!!";
 
+/// `!-` starts a block of command lines that ends with `-!` on its own line.
+const BLOCK_START: &str = "!-";
+const BLOCK_END: &str = "-!";
+
+/// The command lines of a `!- ... -!` block.
+struct Block<'a> {
+    commands: Vec<&'a str>,
+    /// Whether the closing `-!` has been seen.
+    closed: bool,
+}
+
+/// Splits `text` into a block's commands, if it starts with `!-`. Commands may
+/// also follow the `!-` on its own line. Blank lines are skipped.
+fn parse_block(text: &str) -> Option<Block<'_>> {
+    let body = text.trim_start().strip_prefix(BLOCK_START)?;
+    let mut commands = Vec::new();
+    for line in body.lines().map(str::trim) {
+        if line == BLOCK_END {
+            return Some(Block {
+                commands,
+                closed: true,
+            });
+        }
+        if !line.is_empty() {
+            commands.push(line);
+        }
+    }
+    Some(Block {
+        commands,
+        closed: false,
+    })
+}
+
+/// Whether `source` has more `(`, `[` or `{` than closing ones (ignoring
+/// any inside strings), meaning the rest is probably on the next lines.
+fn has_unclosed_brackets(source: &str) -> bool {
+    let mut depth = 0i32;
+    let mut in_string = false;
+    for c in source.chars() {
+        match c {
+            '"' => in_string = !in_string,
+            '(' | '[' | '{' if !in_string => depth += 1,
+            ')' | ']' | '}' if !in_string => depth -= 1,
+            _ => {}
+        }
+    }
+    depth > 0
+}
+
 pub struct Shell {
     pub history: History,
     pub jobs: Jobs,
@@ -148,33 +197,82 @@ impl Shell {
             .set_view((mode == Mode::Command).then(|| format!("{COMMAND_PREFIX} ")));
     }
 
-    /// How `line` is saved to history: what it would take to run it the same
-    /// way from either mode. `None` for lines not worth saving.
-    pub fn history_entry(&self, line: &str) -> Option<String> {
-        let line = line.trim();
+    /// Whether `text` is unfinished, so the next line should be added to it:
+    /// a `!-` block without its `-!`, or rscript with unclosed brackets.
+    pub fn needs_more(&self, text: &str) -> bool {
+        if let Some(block) = parse_block(text) {
+            return !block.closed;
+        }
+        let is_script = self.mode == Mode::Script && !text.trim().starts_with(COMMAND_PREFIX);
+        is_script && has_unclosed_brackets(text)
+    }
+
+    /// How `text` is saved to history: what it would take to run it the same
+    /// way from either mode, one line per entry (the history file has one
+    /// entry per line).
+    pub fn history_entries(&self, text: &str) -> Vec<String> {
+        let as_command = |line: &str| match line.starts_with(COMMAND_PREFIX) {
+            true => line.to_string(),
+            false => format!("{COMMAND_PREFIX} {line}"),
+        };
+        if let Some(block) = parse_block(text) {
+            return block.commands.into_iter().map(as_command).collect();
+        }
+        // Multi-line rscript joined into one line means the same thing:
+        // rscript treats newlines like spaces.
+        let line = text.lines().map(str::trim).collect::<Vec<_>>().join(" ");
         if line.is_empty() || line == COMMAND_PREFIX {
-            None
-        } else if self.mode == Mode::Command && !line.starts_with(COMMAND_PREFIX) {
-            Some(format!("{COMMAND_PREFIX} {line}"))
+            vec![] // Mode switches aren't worth recalling.
+        } else if self.mode == Mode::Command {
+            vec![as_command(&line)]
         } else {
-            Some(line.to_string())
+            vec![line]
         }
     }
 
-    /// Runs one line of input:
+    /// Runs one (possibly multi-line) piece of input:
     /// - `!!` on its own switches between script and command mode
     /// - `!! cmd` runs `cmd` as a command in either mode
+    /// - `!-`, then command lines, then `-!` runs each command in turn,
+    ///   stopping at the first one that fails
     /// - anything else runs as rscript or as a command, depending on the mode
-    pub fn run_line(&mut self, line: &str) {
-        let line = line.trim();
-        if line == COMMAND_PREFIX {
+    pub fn run_line(&mut self, text: &str) {
+        let line = text.trim();
+        if let Some(block) = parse_block(line) {
+            self.run_block(&block);
+        } else if line == COMMAND_PREFIX {
             self.set_mode(self.mode.toggled());
         } else if let Some(command) = line.strip_prefix(COMMAND_PREFIX) {
             self.run_command(command);
         } else {
             match self.mode {
                 Mode::Script => self.run_script(line),
-                Mode::Command => self.run_command(line),
+                Mode::Command => {
+                    self.run_command(line);
+                }
+            }
+        }
+    }
+
+    fn run_block(&mut self, block: &Block) {
+        if !block.closed {
+            eprintln!("{BLOCK_START}: missing {BLOCK_END} at the end of the block");
+            return;
+        }
+        for command in &block.commands {
+            match self.run_command(command) {
+                Some(0) => {}
+                Some(status) => {
+                    eprintln!("{BLOCK_START}: stopped, `{command}` failed with status {status}");
+                    return;
+                }
+                None => {
+                    eprintln!("{BLOCK_START}: stopped, `{command}` was suspended");
+                    return;
+                }
+            }
+            if self.exit_code.is_some() {
+                return;
             }
         }
     }
@@ -192,14 +290,17 @@ impl Shell {
         }
     }
 
-    fn run_command(&mut self, line: &str) {
+    /// Runs a command line; returns its exit status, or `None` if it was
+    /// stopped with Ctrl+Z.
+    fn run_command(&mut self, line: &str) -> Option<i32> {
         // Bound first: the closure borrows `self`, which `run_pipeline` needs too.
         let parsed = parser::parse(line, &mut |var| self.expand(var));
         match parsed {
-            Ok(pipeline) => {
-                self.run_pipeline(&pipeline, &Outputs::default());
+            Ok(pipeline) => self.run_pipeline(&pipeline, &Outputs::default()),
+            Err(e) => {
+                eprintln!("{e}");
+                Some(2) // What other shells use for a syntax error.
             }
-            Err(e) => eprintln!("{e}"),
         }
     }
 
@@ -628,5 +729,40 @@ pub fn error_message(e: &io::Error) -> String {
     match msg.find(" (os error") {
         Some(i) => msg[..i].to_string(),
         None => msg,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block(text: &str) -> Option<(Vec<&str>, bool)> {
+        parse_block(text).map(|b| (b.commands, b.closed))
+    }
+
+    #[test]
+    fn parses_blocks() {
+        assert_eq!(
+            block("!-\n  ls\n\n  pwd\n-!\n"),
+            Some((vec!["ls", "pwd"], true))
+        );
+        assert_eq!(block("!- ls\npwd"), Some((vec!["ls", "pwd"], false)));
+        assert_eq!(block("!!ls"), None);
+        assert_eq!(block("fib(2)"), None);
+    }
+
+    #[test]
+    fn finds_unclosed_brackets() {
+        assert!(has_unclosed_brackets("let f = fn(n) -> {"));
+        assert!(has_unclosed_brackets("[1, (2"));
+        assert!(!has_unclosed_brackets("f(1)"));
+        assert!(
+            !has_unclosed_brackets("\"(\""),
+            "brackets in strings don't count"
+        );
+        assert!(
+            !has_unclosed_brackets("f(1))"),
+            "extra closers are for the parser to report"
+        );
     }
 }

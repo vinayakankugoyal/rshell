@@ -15,6 +15,8 @@ use crate::{completion, history::History, prompt::Prompt};
 
 pub enum ReadResult {
     Line(String),
+    /// Ctrl+C: discard this line (and any earlier lines of the same input).
+    Interrupted,
     /// Ctrl+D on an empty line.
     Eof,
 }
@@ -93,8 +95,7 @@ impl LineEditor<'_> {
             }
             (Char('c'), CTRL) => {
                 print!("^C\r\n");
-                self.line = LineBuffer::default();
-                true
+                return Ok(Some(ReadResult::Interrupted));
             }
             (Char(c), NONE | SHIFT) => {
                 self.line.insert(c);

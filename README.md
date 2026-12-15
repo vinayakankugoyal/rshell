@@ -26,6 +26,20 @@ commands are one `!!` away:
   `let files = ["a.txt", "my notes.txt"]` then `!! wc -l $files`.
   Names that aren't rscript variables fall back to environment variables
   (`$HOME`).
+- `!-` starts a block of commands, one per line, ending with `-!` on its own
+  line. They run in order and the block stops at the first one that fails:
+
+  ```
+   λ  ~/projects/rshell  !-
+    ...  git fetch
+    ...  git rebase origin/main
+    ...  cargo test
+    ...  -!
+  ```
+- rscript can span lines too: input with unclosed `(`, `[` or `{` continues
+  on the next line. Ctrl+C throws away the whole unfinished input.
+- `~/.rshellrc` works the same way, so it can define multi-line functions,
+  run blocks, and use `!!`.
 - Command-mode lines are saved to history as `!! cmd`, so they run the same
   way when recalled from either mode. In command mode, history and
   suggestions only show command lines.
@@ -41,7 +55,7 @@ commands are one `!!` away:
 - **Piping**: Chain multiple commands together with `|`, including builtins
 - **Quoting**: `'single'`, `"double"` and `\` escapes; `~` expands to `$HOME`
 - **Job Control**: Ctrl+Z suspends the running pipeline, `jobs` lists them, `fg` resumes one
-- **Startup File**: `~/.rshellrc` is run on startup (blank lines and `#` comments are skipped)
+- **Startup File**: `~/.rshellrc` is run on startup, as if typed at the prompt (blank lines and `#` comments are skipped)
 
 ## Key Bindings
 

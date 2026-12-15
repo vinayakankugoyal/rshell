@@ -58,20 +58,31 @@ impl Shell {
         }
     }
 
-    /// Runs each line of `path` like a line typed at the prompt. Blank lines
-    /// and `#` comments are skipped. The file may switch modes with `!!`, but
-    /// you're back in your own mode afterwards.
+    /// Runs `path` as if it were typed at the prompt, including input that
+    /// spans lines. Blank lines and `#` comments are skipped. The file may
+    /// switch modes with `!!`, but you're back in your own mode afterwards.
     pub fn source_file(&mut self, path: &Path) -> io::Result<()> {
         let contents = fs::read_to_string(path)?;
         let mode = self.mode();
-        for line in contents.lines().map(str::trim) {
-            if line.is_empty() || line.starts_with('#') {
+        let mut text = String::new();
+        for line in contents.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
-            self.run_line(line);
+            text.push_str(line);
+            text.push('\n');
+            if self.needs_more(&text) {
+                continue;
+            }
+            self.run_line(&std::mem::take(&mut text));
             if self.exit_code.is_some() {
                 break;
             }
+        }
+        // Unfinished at the end of the file: run it anyway, to get its error.
+        if !text.is_empty() && self.exit_code.is_none() {
+            self.run_line(&text);
         }
         self.set_mode(mode);
         Ok(())
