@@ -259,18 +259,28 @@ fn read_var(chars: &mut Peekable<Chars>) -> Result<Option<Var>, String> {
 }
 
 /// Reads up to the `)` matching an already-read `(`, skipping over nested
-/// parentheses and over `)` inside rscript strings.
+/// parentheses and over `)` inside rscript strings (which may contain `\"`).
 fn read_expr(chars: &mut Peekable<Chars>) -> Result<String, String> {
     let mut expr = String::new();
     let mut depth = 0;
     let mut in_string = false;
+    let mut escaped = false;
     for c in chars.by_ref() {
-        match c {
-            '"' => in_string = !in_string,
-            '(' if !in_string => depth += 1,
-            ')' if !in_string && depth == 0 => return Ok(expr),
-            ')' if !in_string => depth -= 1,
-            _ => {}
+        if in_string {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => in_string = false,
+                _ => {}
+            }
+        } else {
+            match c {
+                '"' => in_string = true,
+                '(' => depth += 1,
+                ')' if depth == 0 => return Ok(expr),
+                ')' => depth -= 1,
+                _ => {}
+            }
         }
         expr.push(c);
     }
@@ -418,6 +428,8 @@ mod tests {
             argv(r#"echo $(f(")") + (1))"#),
             [["echo", r#"<f(")") + (1)>"#]]
         );
+        // An escaped quote doesn't end the string, so its `)` isn't the end.
+        assert_eq!(argv(r#"echo $(f("\")"))"#), [["echo", r#"<f("\")")>"#]]);
         assert!(parse("echo $(1 + 2").is_err());
     }
 

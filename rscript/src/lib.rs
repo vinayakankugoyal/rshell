@@ -9,7 +9,7 @@ use std::fmt;
 
 pub use env::Env;
 pub use eval::EvalError;
-pub use parser::ParseError;
+pub use parser::{ParseError, Scan, scan, to_one_line};
 pub use value::Value;
 
 /// Anything that can go wrong running rscript source.

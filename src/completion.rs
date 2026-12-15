@@ -43,14 +43,12 @@ pub fn complete(line: &str, context: &Context) -> Completion {
         return complete_command_line(command);
     }
 
-    // An odd number of quotes means we're inside a string: probably a path,
-    // as in `files("sr`, or a command line, as in `sh("cat sr`. (rscript
-    // strings have no escapes, so counting quotes works.)
-    if line.matches('"').count() % 2 == 1 {
-        let start = line
-            .rfind(|c: char| c == '"' || c.is_whitespace())
-            .map_or(0, |i| i + 1);
-        let mut completion = complete_path_word(&line[start..], false);
+    // Inside a string, it's probably a path, as in `files("sr`, or a command
+    // line, as in `sh("cat sr`: complete the last word as a path.
+    if let Some(string_start) = rscript::scan(line).open_string {
+        let in_string = &line[string_start..];
+        let word = in_string.rsplit(char::is_whitespace).next().unwrap_or("");
+        let mut completion = complete_path_word(word, false);
         completion.terminator = Some('"');
         return completion;
     }

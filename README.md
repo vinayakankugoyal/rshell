@@ -44,6 +44,29 @@ commands are one `!!` away:
   way when recalled from either mode. In command mode, history and
   suggestions only show command lines.
 
+## rscript in a Nutshell
+
+```
+let n = 42                                   # numbers, strings, booleans, nil
+let names = ["ada", "grace"]                 # lists: names[0], names[-1]
+let user = {name: "ada", langs: 2}           # records: user.name
+let greet = fn(who) -> "hi " + who           # functions are values
+let fact = fn(n) -> if n <= 1 then 1 else n * fact(n - 1)
+let area = fn(w, h) -> {                     # blocks: local lets, last value wins
+  let sq = w * h;
+  sq / 2
+}
+range(10) |> filter(fn(n) -> n % 2) |> map(fn(n) -> n * n)   # x |> f(a) is f(x, a)
+user ++ {langs: 3}                           # ++ joins lists and strings, merges records
+"tab\there, quote \" and newline\n"          # escapes
+```
+
+Separate statements with `;`. Builtins: `print`, `println`, `input`, `len`,
+`head`, `tail`, `push`, `map`, `filter`, `reduce`, `keys`, `values`, `has`,
+`lines`, `split`, `join`, `trim`, `contains`, `starts_with`, `ends_with`,
+`replace`, `range`, `type_of`, `to_string`, `to_number`. rscript also runs on
+its own: `cargo run -p rscript`.
+
 ## Features
 
 - **Command Execution**: Run external commands and shell builtins

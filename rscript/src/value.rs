@@ -44,7 +44,7 @@ impl Display for Value {
                         write!(f, ", ")?;
                     }
                     match item {
-                        Value::Str(s) => write!(f, "\"{}\"", s)?,
+                        Value::Str(s) => write!(f, "{}", quoted(s))?,
                         _ => write!(f, "{}", item)?,
                     }
                 }
@@ -60,7 +60,7 @@ impl Display for Value {
                     }
                     let val = &fields[*key];
                     match val {
-                        Value::Str(s) => write!(f, "{}: \"{}\"", key, s)?,
+                        Value::Str(s) => write!(f, "{}: {}", key, quoted(s))?,
                         _ => write!(f, "{}: {}", key, val)?,
                     }
                 }
@@ -71,4 +71,21 @@ impl Display for Value {
             Value::Nil => write!(f, "nil"),
         }
     }
+}
+
+/// `s` written as an rscript string literal, the way you'd type it.
+fn quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }

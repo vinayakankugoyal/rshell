@@ -3,7 +3,7 @@ use std::process::Command;
 
 use crate::Host;
 use crate::env::Env;
-use crate::eval::{EvalError, call_function, type_name};
+use crate::eval::{EvalError, call_function, is_truthy, type_name, values_equal};
 use crate::value::Value;
 
 /// Register all builtin functions into the given environment.
@@ -23,6 +23,14 @@ pub fn register(env: &Env) {
         "values",
         "has",
         "lines",
+        "split",
+        "join",
+        "trim",
+        "contains",
+        "starts_with",
+        "ends_with",
+        "replace",
+        "range",
         "type_of",
         "to_string",
         "to_number",
@@ -65,7 +73,8 @@ pub fn call_builtin(name: &str, args: Vec<Value>, host: &mut dyn Host) -> Result
             check_arity(name, &args, 1)?;
             match &args[0] {
                 Value::List(items) => Ok(Value::Number(items.len() as f64)),
-                Value::Str(s) => Ok(Value::Number(s.len() as f64)),
+                // Characters, not bytes: `len("café")` is 4.
+                Value::Str(s) => Ok(Value::Number(s.chars().count() as f64)),
                 Value::Record(fields) => Ok(Value::Number(fields.len() as f64)),
                 _ => Err(EvalError(format!(
                     "len: expected list, string, or record, got {}",
@@ -133,7 +142,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>, host: &mut dyn Host) -> Result
                     let mut results = Vec::new();
                     for item in items {
                         let keep = call_function(func, vec![item.clone()], host)?;
-                        if matches!(keep, Value::Boolean(true)) {
+                        if is_truthy(&keep) {
                             results.push(item.clone());
                         }
                     }
@@ -223,6 +232,69 @@ pub fn call_builtin(name: &str, args: Vec<Value>, host: &mut dyn Host) -> Result
             }
         }
 
+        // Strings. Each matches its arguments' shape; anything else falls
+        // through to a usage error.
+        "split" => match args.as_slice() {
+            [Value::Str(s), Value::Str(sep)] if !sep.is_empty() => {
+                Ok(strings(s.split(sep.as_str())))
+            }
+            _ => Err(usage("split(string, separator)")),
+        },
+        "join" => match args.as_slice() {
+            [Value::List(items), Value::Str(sep)] => {
+                // Strings as they are, anything else as it prints.
+                let parts: Vec<String> = items
+                    .iter()
+                    .map(|item| match item {
+                        Value::Str(s) => s.clone(),
+                        other => other.to_string(),
+                    })
+                    .collect();
+                Ok(Value::Str(parts.join(sep)))
+            }
+            _ => Err(usage("join(list, separator)")),
+        },
+        "trim" => match args.as_slice() {
+            [Value::Str(s)] => Ok(Value::Str(s.trim().to_string())),
+            _ => Err(usage("trim(string)")),
+        },
+        "contains" => match args.as_slice() {
+            [Value::Str(s), Value::Str(part)] => Ok(Value::Boolean(s.contains(part.as_str()))),
+            [Value::List(items), item] => {
+                Ok(Value::Boolean(items.iter().any(|x| values_equal(x, item))))
+            }
+            _ => Err(usage("contains(string, substring) or contains(list, item)")),
+        },
+        "starts_with" => match args.as_slice() {
+            [Value::Str(s), Value::Str(prefix)] => {
+                Ok(Value::Boolean(s.starts_with(prefix.as_str())))
+            }
+            _ => Err(usage("starts_with(string, prefix)")),
+        },
+        "ends_with" => match args.as_slice() {
+            [Value::Str(s), Value::Str(suffix)] => Ok(Value::Boolean(s.ends_with(suffix.as_str()))),
+            _ => Err(usage("ends_with(string, suffix)")),
+        },
+        "replace" => match args.as_slice() {
+            [Value::Str(s), Value::Str(from), Value::Str(to)] if !from.is_empty() => {
+                Ok(Value::Str(s.replace(from.as_str(), to)))
+            }
+            _ => Err(usage("replace(string, from, to)")),
+        },
+
+        // `range(3)` is `[0, 1, 2]`; `range(2, 5)` is `[2, 3, 4]`.
+        "range" => {
+            let (start, end) = match args.as_slice() {
+                [Value::Number(end)] => (0.0, *end),
+                [Value::Number(start), Value::Number(end)] => (*start, *end),
+                _ => return Err(usage("range(end) or range(start, end)")),
+            };
+            let (start, end) = (start.ceil() as i64, end.ceil() as i64);
+            Ok(Value::List(
+                (start..end).map(|n| Value::Number(n as f64)).collect(),
+            ))
+        }
+
         // Shell interop
         "exec" => {
             if args.is_empty() {
@@ -256,4 +328,12 @@ fn check_arity(name: &str, args: &[Value], expected: usize) -> Result<(), EvalEr
     } else {
         Ok(())
     }
+}
+
+fn usage(call: &str) -> EvalError {
+    EvalError(format!("usage: {call}"))
+}
+
+fn strings<'a>(items: impl Iterator<Item = &'a str>) -> Value {
+    Value::List(items.map(|s| Value::Str(s.to_string())).collect())
 }

@@ -116,22 +116,6 @@ fn parse_block(text: &str) -> Option<Block<'_>> {
     })
 }
 
-/// Whether `source` has more `(`, `[` or `{` than closing ones (ignoring
-/// any inside strings), meaning the rest is probably on the next lines.
-fn has_unclosed_brackets(source: &str) -> bool {
-    let mut depth = 0i32;
-    let mut in_string = false;
-    for c in source.chars() {
-        match c {
-            '"' => in_string = !in_string,
-            '(' | '[' | '{' if !in_string => depth += 1,
-            ')' | ']' | '}' if !in_string => depth -= 1,
-            _ => {}
-        }
-    }
-    depth > 0
-}
-
 pub struct Shell {
     pub history: History,
     pub jobs: Jobs,
@@ -216,7 +200,8 @@ impl Shell {
             return !block.closed;
         }
         let is_script = self.mode == Mode::Script && !text.trim().starts_with(COMMAND_PREFIX);
-        is_script && has_unclosed_brackets(text)
+        // Unclosed brackets or strings: rscript knows its own syntax best.
+        is_script && rscript::scan(text).is_incomplete()
     }
 
     /// How `text` is saved to history: what it would take to run it the same
@@ -230,15 +215,15 @@ impl Shell {
         if let Some(block) = parse_block(text) {
             return block.commands.into_iter().map(as_command).collect();
         }
-        // Multi-line rscript joined into one line means the same thing:
-        // rscript treats newlines like spaces.
-        let line = text.lines().map(str::trim).collect::<Vec<_>>().join(" ");
+        let line = text.trim();
         if line.is_empty() || line == COMMAND_PREFIX {
             vec![] // Mode switches aren't worth recalling.
-        } else if self.mode == Mode::Command {
-            vec![as_command(&line)]
+        } else if self.mode == Mode::Command || line.starts_with(COMMAND_PREFIX) {
+            vec![as_command(line)] // Command lines are single lines already.
         } else {
-            vec![line]
+            // rscript may span lines; rscript knows how to join them without
+            // changing what they mean (strings and comments need care).
+            vec![rscript::to_one_line(line)]
         }
     }
 
@@ -761,20 +746,5 @@ mod tests {
         assert_eq!(block("!- ls\npwd"), Some((vec!["ls", "pwd"], false)));
         assert_eq!(block("!!ls"), None);
         assert_eq!(block("fib(2)"), None);
-    }
-
-    #[test]
-    fn finds_unclosed_brackets() {
-        assert!(has_unclosed_brackets("let f = fn(n) -> {"));
-        assert!(has_unclosed_brackets("[1, (2"));
-        assert!(!has_unclosed_brackets("f(1)"));
-        assert!(
-            !has_unclosed_brackets("\"(\""),
-            "brackets in strings don't count"
-        );
-        assert!(
-            !has_unclosed_brackets("f(1))"),
-            "extra closers are for the parser to report"
-        );
     }
 }

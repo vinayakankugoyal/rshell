@@ -1,7 +1,7 @@
 use nom::{
     IResult, Parser,
     branch::alt,
-    bytes::complete::{tag, take_till, take_while1},
+    bytes::complete::{tag, take_while1},
     character::complete::{char, digit1, multispace0, multispace1},
     multi::separated_list0,
     sequence::delimited,
@@ -17,6 +17,9 @@ use crate::ast::{BinOp, Expr, FnDef, UnaryOp};
 
 /// Parses a whole program into its top-level statements.
 pub fn parse(source: &str) -> Result<Vec<Expr>, ParseError> {
+    // Comments become spaces, so the rest of the parser never sees them, and
+    // error positions still match the original text.
+    let source = &blank_comments(source);
     let rest = match parse_statements(source) {
         Ok(("", statements)) => return Ok(statements),
         Ok((rest, _)) => rest,
@@ -24,6 +27,108 @@ pub fn parse(source: &str) -> Result<Vec<Expr>, ParseError> {
         Err(nom::Err::Incomplete(_)) => "",
     };
     Err(ParseError::at(source, rest))
+}
+
+/// What's still open at the end of some source text. Lets a REPL tell that
+/// input continues on the next line, and an editor that the cursor is in a
+/// string, without each guessing at rscript's syntax.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Scan {
+    /// How many more `(`, `[` and `{` there are than closing ones.
+    pub open_brackets: i32,
+    /// If the text ends inside a string: the byte offset just after its `"`.
+    pub open_string: Option<usize>,
+}
+
+impl Scan {
+    pub fn is_incomplete(&self) -> bool {
+        self.open_brackets > 0 || self.open_string.is_some()
+    }
+}
+
+/// Scans `source` for unclosed brackets and strings, skipping comments and
+/// escapes like `\"`.
+pub fn scan(source: &str) -> Scan {
+    let mut scan = Scan::default();
+    let mut chars = source.char_indices();
+    while let Some((i, c)) = chars.next() {
+        if scan.open_string.is_some() {
+            match c {
+                '\\' => {
+                    chars.next(); // Whatever is escaped can't end the string.
+                }
+                '"' => scan.open_string = None,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => scan.open_string = Some(i + 1),
+            '#' => {
+                // Skip the comment, up to (not including) the newline.
+                for (_, c) in chars.by_ref() {
+                    if c == '\n' {
+                        break;
+                    }
+                }
+            }
+            '(' | '[' | '{' => scan.open_brackets += 1,
+            ')' | ']' | '}' => scan.open_brackets -= 1,
+            _ => {}
+        }
+    }
+    scan
+}
+
+/// Multi-line source as one line that means the same thing, for saving in a
+/// line-based history. Comments are dropped; line breaks become spaces, or
+/// `\n` where they are inside a string.
+pub fn to_one_line(source: &str) -> String {
+    let mut joined = String::new();
+    for (i, line) in blank_comments(source).lines().enumerate() {
+        if i > 0 {
+            if scan(&joined).open_string.is_some() {
+                joined.push_str("\\n");
+                joined.push_str(line); // Spaces inside a string are part of it.
+                continue;
+            }
+            joined.truncate(joined.trim_end().len());
+            joined.push(' ');
+        }
+        joined.push_str(line.trim_start());
+    }
+    joined.trim_end().to_string()
+}
+
+/// `source` with each `# comment` replaced by spaces (not inside strings).
+fn blank_comments(source: &str) -> String {
+    let mut result = String::with_capacity(source.len());
+    let mut in_string = false;
+    let mut in_comment = false;
+    let mut escaped = false;
+    for c in source.chars() {
+        if in_comment {
+            in_comment = c != '\n';
+            result.push(if in_comment { ' ' } else { c });
+            continue;
+        }
+        if in_string {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => in_string = false,
+                _ => {}
+            }
+        } else if c == '"' {
+            in_string = true;
+        } else if c == '#' {
+            in_comment = true;
+            result.push(' ');
+            continue;
+        }
+        result.push(c);
+    }
+    result
 }
 
 /// Where parsing stopped, and the text it couldn't make sense of.
@@ -117,7 +222,35 @@ fn parse_expr(input: &str) -> IResult<&str, Expr> {
     if let Ok(result) = parse_fn_def(input) {
         return Ok(result);
     }
-    parse_or(input)
+    parse_pipe(input)
+}
+
+/// `x |> f(a, b)` means `f(x, a, b)`, and `x |> f` means `f(x)`. It binds
+/// loosest of all operators, and chains left to right:
+/// `xs |> filter(keep) |> map(show)` is `map(filter(xs, keep), show)`.
+fn parse_pipe(input: &str) -> IResult<&str, Expr> {
+    let (mut input, mut left) = parse_or(input)?;
+    loop {
+        let arrow = delimited(
+            multispace0::<_, nom::error::Error<_>>,
+            tag("|>"),
+            multispace0,
+        )
+        .parse(input);
+        let Ok((rest, _)) = arrow else {
+            break;
+        };
+        let (rest, right) = parse_or(rest)?;
+        left = match right {
+            Expr::Call(func, mut args) => {
+                args.insert(0, left);
+                Expr::Call(func, args)
+            }
+            func => Expr::Call(Box::new(func), vec![left]),
+        };
+        input = rest;
+    }
+    Ok((input, left))
 }
 
 fn parse_if(input: &str) -> IResult<&str, Expr> {
@@ -442,11 +575,33 @@ fn parse_bool(input: &str) -> IResult<&str, Expr> {
     }
 }
 
+/// `"text"`, with escapes `\"`, `\\`, `\n` and `\t`. A backslash before
+/// anything else is kept as it is, so `"C:\dir"` means what it looks like.
 fn parse_string(input: &str) -> IResult<&str, Expr> {
-    let (input, _) = char('"').parse(input)?;
-    let (input, val) = take_till(|c| c == '"')(input)?;
-    let (input, _) = char('"').parse(input)?;
-    Ok((input, Expr::Str(val.to_string())))
+    let (body, _) = char('"').parse(input)?;
+    let mut value = String::new();
+    let mut chars = body.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => return Ok((&body[i + 1..], Expr::Str(value))),
+            '\\' => match chars.next() {
+                Some((_, 'n')) => value.push('\n'),
+                Some((_, 't')) => value.push('\t'),
+                Some((_, c @ ('"' | '\\'))) => value.push(c),
+                Some((_, c)) => {
+                    value.push('\\');
+                    value.push(c);
+                }
+                None => break,
+            },
+            c => value.push(c),
+        }
+    }
+    // No closing quote: report it where the string starts.
+    Err(nom::Err::Error(nom::error::Error::new(
+        input,
+        nom::error::ErrorKind::Char,
+    )))
 }
 
 fn parse_list(input: &str) -> IResult<&str, Expr> {

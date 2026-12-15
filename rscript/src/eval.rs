@@ -129,11 +129,13 @@ pub fn eval(expr: &Expr, env: &Env, host: &mut dyn Host) -> Result<Value, EvalEr
             let index = eval(index_expr, env, host)?;
             match (&val, &index) {
                 (Value::List(items), Value::Number(n)) => {
-                    let i = *n as usize;
-                    items
-                        .get(i)
-                        .cloned()
-                        .ok_or_else(|| EvalError(format!("index {} out of bounds", i)))
+                    // A negative index counts from the end: `xs[-1]` is the last item.
+                    let i = if *n < 0.0 { items.len() as f64 + n } else { *n };
+                    let out_of_range = || EvalError(format!("index {n} out of range"));
+                    if i.fract() != 0.0 || i < 0.0 {
+                        return Err(out_of_range());
+                    }
+                    items.get(i as usize).cloned().ok_or_else(out_of_range)
                 }
                 (Value::Record(fields), Value::Str(key)) => fields
                     .get(key)
@@ -217,7 +219,9 @@ pub fn call_function(
     }
 }
 
-fn is_truthy(val: &Value) -> bool {
+/// What counts as true for `if`, `and`, `or` and `filter`: everything except
+/// `false`, `nil`, `0`, and empty strings and lists.
+pub fn is_truthy(val: &Value) -> bool {
     match val {
         Value::Boolean(b) => *b,
         Value::Nil => false,
@@ -246,11 +250,18 @@ fn eval_binary(op: &BinOp, left: &Value, right: &Value) -> Result<Value, EvalErr
         // String concatenation with +
         (BinOp::Add, Value::Str(a), Value::Str(b)) => Ok(Value::Str(format!("{}{}", a, b))),
 
-        // List concatenation with ++
+        // `++` joins lists and strings, and merges records (the right one's
+        // fields win), so `config ++ {editor: "vim"}` is `config`, updated.
         (BinOp::Concat, Value::List(a), Value::List(b)) => {
             let mut result = a.clone();
             result.extend(b.iter().cloned());
             Ok(Value::List(result))
+        }
+        (BinOp::Concat, Value::Str(a), Value::Str(b)) => Ok(Value::Str(format!("{a}{b}"))),
+        (BinOp::Concat, Value::Record(a), Value::Record(b)) => {
+            let mut result = a.clone();
+            result.extend(b.iter().map(|(k, v)| (k.clone(), v.clone())));
+            Ok(Value::Record(result))
         }
 
         // Comparison
@@ -284,7 +295,7 @@ fn eval_unary(op: &UnaryOp, val: &Value) -> Result<Value, EvalError> {
     }
 }
 
-fn values_equal(a: &Value, b: &Value) -> bool {
+pub fn values_equal(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(a), Value::Number(b)) => a == b,
         (Value::Boolean(a), Value::Boolean(b)) => a == b,

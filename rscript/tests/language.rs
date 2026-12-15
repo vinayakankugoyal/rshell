@@ -170,3 +170,130 @@ fn lines_splits_text_into_a_list() {
     assert_eq!(run("lines(\"a\nb\n\")"), "[\"a\", \"b\"]");
     assert_eq!(run("lines(\"\")"), "[]");
 }
+
+#[test]
+fn pipes_pass_the_left_side_as_the_first_argument() {
+    assert_eq!(
+        run("range(1, 6) |> filter(fn(n) -> n % 2) |> map(fn(n) -> n * 10)"),
+        "[10, 30, 50]"
+    );
+    assert_eq!(run("\"  hi  \" |> trim"), "hi");
+    assert_eq!(
+        run("let add = fn(a, b) -> a + b; 1 |> add(2) |> add(3)"),
+        "6"
+    );
+}
+
+#[test]
+fn strings_have_escapes() {
+    assert_eq!(run(r#"len("a\"b\\c\n")"#), "6");
+    assert_eq!(run(r#"["say \"hi\"\n"]"#), r#"["say \"hi\"\n"]"#);
+    assert_eq!(
+        run(r#""C:\dir""#),
+        r"C:\dir",
+        "unknown escapes stay as written"
+    );
+}
+
+#[test]
+fn comments_are_ignored() {
+    assert_eq!(run("# a comment\n1 + # another\n2"), "3");
+    assert_eq!(run("\"# not a comment\""), "# not a comment");
+}
+
+#[test]
+fn negative_indexes_count_from_the_end() {
+    assert_eq!(run("[10, 20, 30][-1]"), "30");
+    assert_eq!(run("[10, 20, 30][-3]"), "10");
+    assert_eq!(run("[10, 20, 30][-4]"), "error: index -4 out of range");
+    assert_eq!(run("[10, 20, 30][0.5]"), "error: index 0.5 out of range");
+}
+
+#[test]
+fn filter_uses_the_same_truthiness_as_if() {
+    assert_eq!(run("filter([0, 1, 2], fn(n) -> n)"), "[1, 2]");
+    assert_eq!(run("filter([\"\", \"a\", \"\"], fn(s) -> s)"), "[\"a\"]");
+}
+
+#[test]
+fn len_counts_characters() {
+    assert_eq!(run("len(\"café\")"), "4");
+}
+
+#[test]
+fn concat_merges_records_and_joins_strings() {
+    assert_eq!(run("{a: 1, b: 2} ++ {b: 3, c: 4}"), "{a: 1, b: 3, c: 4}");
+    assert_eq!(run("\"ab\" ++ \"cd\""), "abcd");
+}
+
+#[test]
+fn string_functions() {
+    assert_eq!(
+        run("split(\"a,b,,c\", \",\")"),
+        "[\"a\", \"b\", \"\", \"c\"]"
+    );
+    assert_eq!(run("join([\"a\", 1, true], \"-\")"), "a-1-true");
+    assert_eq!(run("contains(\"hello\", \"ell\")"), "true");
+    assert_eq!(run("contains([1, 2], 3)"), "false");
+    assert_eq!(
+        run("starts_with(\"main.rs\", \"main\") and ends_with(\"main.rs\", \".rs\")"),
+        "true"
+    );
+    assert_eq!(run("replace(\"a-b-c\", \"-\", \"+\")"), "a+b+c");
+    assert_eq!(
+        run("split(\"x\", \"\")"),
+        "error: usage: split(string, separator)"
+    );
+}
+
+#[test]
+fn range_counts_up_to_but_not_including_the_end() {
+    assert_eq!(run("range(3)"), "[0, 1, 2]");
+    assert_eq!(run("range(2, 5)"), "[2, 3, 4]");
+    assert_eq!(run("range(5, 2)"), "[]");
+}
+
+#[test]
+fn scan_finds_what_is_left_open() {
+    use rscript::{Scan, scan};
+    assert_eq!(
+        scan("f(1, [2"),
+        Scan {
+            open_brackets: 2,
+            open_string: None
+        }
+    );
+    assert_eq!(
+        scan("f(\"a(b"),
+        Scan {
+            open_brackets: 1,
+            open_string: Some(3)
+        }
+    );
+    assert!(
+        !scan("\"a\\\"b\"").is_incomplete(),
+        "an escaped quote doesn't end the string"
+    );
+    assert!(
+        !scan("x # (comment").is_incomplete(),
+        "brackets in comments don't count"
+    );
+    assert!(scan("let f = fn() -> {").is_incomplete());
+}
+
+#[test]
+fn to_one_line_keeps_the_meaning() {
+    use rscript::to_one_line;
+    assert_eq!(to_one_line("1 +\n  2"), "1 + 2");
+    assert_eq!(
+        to_one_line("let f = fn(x) -> {  # double it\n  x * 2\n}"),
+        "let f = fn(x) -> { x * 2 }"
+    );
+    assert_eq!(
+        to_one_line("\"say \\\"hi\n  there\\\"\""),
+        "\"say \\\"hi\\n  there\\\"\""
+    );
+    // And the joined line really does evaluate the same.
+    let source = "let s = \"a\n b\";  # comment\nlen(s)";
+    assert_eq!(run(source), run(&to_one_line(source)));
+}
