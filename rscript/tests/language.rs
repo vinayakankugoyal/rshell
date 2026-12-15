@@ -297,3 +297,47 @@ fn to_one_line_keeps_the_meaning() {
     let source = "let s = \"a\n b\";  # comment\nlen(s)";
     assert_eq!(run(source), run(&to_one_line(source)));
 }
+
+#[test]
+fn records_keep_the_order_fields_were_written_in() {
+    assert_eq!(run("{b: 1, a: 2, c: 3}"), "{b: 1, a: 2, c: 3}");
+    assert_eq!(run("keys({b: 1, a: 2, c: 3})"), "[\"b\", \"a\", \"c\"]");
+    // Merging updates a field in place, and adds new ones at the end.
+    assert_eq!(run("{b: 1, a: 2} ++ {z: 0, b: 9}"), "{b: 9, a: 2, z: 0}");
+}
+
+fn show(source: &str) -> String {
+    rscript::show(&rscript::run(source, &rscript::global_env()).unwrap())
+}
+
+#[test]
+fn lists_of_records_show_as_tables() {
+    let source = r#"[{name: "a.txt", size: 6}, {name: "notes", size: 12000, tag: "x"}]"#;
+    let expected = "\
+name    size  tag
+─────  ─────  ───
+a.txt      6
+notes  12000  x";
+    assert_eq!(show(source), expected);
+}
+
+#[test]
+fn table_cells_stay_on_one_line_and_stay_short() {
+    let long = "a".repeat(50);
+    let shown = show(&format!(
+        "[{{text: \"{long}\"}}, {{text: \"two\\nlines\"}}]"
+    ));
+    let lines: Vec<&str> = shown.lines().collect();
+    assert_eq!(lines.len(), 4);
+    assert_eq!(lines[2], format!("{}…", "a".repeat(39)));
+    assert_eq!(lines[3], "two\\nlines");
+}
+
+#[test]
+fn everything_else_shows_as_it_prints() {
+    assert_eq!(show("[1, 2]"), "[1, 2]");
+    assert_eq!(show("[]"), "[]");
+    assert_eq!(show("[{a: 1}, 2]"), "[{a: 1}, 2]");
+    assert_eq!(show("[{}]"), "[{}]");
+    assert_eq!(show("{a: [{b: 1}]}"), "{a: [{b: 1}]}");
+}

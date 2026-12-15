@@ -67,6 +67,20 @@ Separate statements with `;`. Builtins: `print`, `println`, `input`, `len`,
 `replace`, `range`, `type_of`, `to_string`, `to_number`. rscript also runs on
 its own: `cargo run -p rscript`.
 
+Records keep their fields in the order written. At the prompt, a list of
+records is shown as a table, with columns in that order:
+
+```
+ λ  ~/projects/rshell  files("src") |> filter(fn(f) -> f.size > 8000)
+name           kind   size  ext  hidden  path
+─────────────  ────  ─────  ───  ──────  ─────────────────
+builtins.rs    file   8884  rs   false   src/builtins.rs
+completion.rs  file   8916  rs   false   src/completion.rs
+editor.rs      file  12673  rs   false   src/editor.rs
+parser.rs      file  14566  rs   false   src/parser.rs
+shell.rs       file  27447  rs   false   src/shell.rs
+```
+
 ## Features
 
 - **Command Execution**: Run external commands and shell builtins
@@ -119,7 +133,7 @@ values instead of printing text:
 - `cd()`, `cd(dir)` - Change directory; returns the new one
 - `cwd()` - The current directory
 - `exit()`, `exit(code)` - Exit the shell
-- `files()`, `files(dir)` - Directory entries, as `{name, path, kind, size, ext, hidden}`
+- `files()`, `files(dir)` - Directory entries, as `{name, kind, size, ext, hidden, path}`
   records; `kind` is `"file"`, `"dir"`, `"link"` or `"other"`
 - `sh(command_line)` - Run a command line and collect its output, as
   `{ok, status, out, err}`. Ctrl+C still stops it.

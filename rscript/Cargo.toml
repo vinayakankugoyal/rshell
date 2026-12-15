@@ -12,5 +12,6 @@ name = "rscript"
 path = "src/main.rs"
 
 [dependencies]
+indexmap = "2.15.0"
 nom = "8.0.0"
 stacker = "0.1.25"

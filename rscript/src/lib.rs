@@ -3,6 +3,7 @@ pub mod builtins;
 pub mod env;
 pub mod eval;
 pub mod parser;
+pub mod table;
 pub mod value;
 
 use std::fmt;
@@ -10,7 +11,8 @@ use std::fmt;
 pub use env::Env;
 pub use eval::EvalError;
 pub use parser::{ParseError, Scan, scan, to_one_line};
-pub use value::Value;
+pub use table::{show, table};
+pub use value::{Fields, Value};
 
 /// Anything that can go wrong running rscript source.
 #[derive(Debug)]

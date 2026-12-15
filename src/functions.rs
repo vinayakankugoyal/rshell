@@ -4,7 +4,7 @@
 //! Unlike builtins, which print text, these return values you can keep
 //! working with: `filter(history(), fn(line) -> line != "ls")`.
 
-use std::{collections::HashMap, env, fs, io, path::Path};
+use std::{env, fs, io, path::Path};
 
 use rscript::{Env, EvalError, Host, Value};
 
@@ -129,7 +129,7 @@ fn cwd() -> Result<Value, String> {
 }
 
 /// The entries of `dir`, sorted by name, as records:
-/// `{name, path, kind: "file"|"dir"|"link"|"other", size, ext, hidden}`.
+/// `{name, kind: "file"|"dir"|"link"|"other", size, ext, hidden, path}`.
 fn files(dir: &str) -> Result<Value, String> {
     let error = |e: io::Error| format!("files: {dir}: {}", error_message(&e));
     let mut files = Vec::new();
@@ -157,13 +157,15 @@ fn files(dir: &str) -> Result<Value, String> {
             .extension()
             .map_or(String::new(), |ext| ext.to_string_lossy().into_owned());
         let sort_key = name.clone();
+        let hidden = name.starts_with('.');
+        // Fields keep this order, so it's also the order of a table's columns.
         let file = record([
-            ("hidden", Value::Boolean(name.starts_with('.'))),
             ("name", Value::Str(name)),
-            ("path", Value::Str(path)),
             ("kind", Value::Str(kind.to_string())),
             ("size", Value::Number(size as f64)),
             ("ext", Value::Str(ext)),
+            ("hidden", Value::Boolean(hidden)),
+            ("path", Value::Str(path)),
         ]);
         files.push((sort_key, file));
     }
@@ -183,6 +185,6 @@ fn record<const N: usize>(fields: [(&str, Value); N]) -> Value {
         fields
             .into_iter()
             .map(|(k, v)| (k.to_string(), v))
-            .collect::<HashMap<_, _>>(),
+            .collect::<rscript::Fields>(),
     )
 }

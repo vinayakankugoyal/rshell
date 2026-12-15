@@ -36,7 +36,7 @@ fn run_and_print(source: &str, env: &Env) -> bool {
     match rscript::run(source, env) {
         Ok(Value::Nil) => true,
         Ok(value) => {
-            println!("{value}");
+            println!("{}", rscript::show(&value));
             true
         }
         Err(e) => {

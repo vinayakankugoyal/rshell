@@ -45,8 +45,12 @@ fn is_path_list(name: &str) -> bool {
     name.ends_with("PATH")
 }
 
+/// Sorted by name: the OS keeps variables in no particular order.
 fn from_vars(vars: impl Iterator<Item = (String, String)>) -> Value {
+    let mut vars: Vec<_> = vars.collect();
+    vars.sort();
     let fields = vars
+        .into_iter()
         .map(|(name, value)| {
             let value = match is_path_list(&name) {
                 true => Value::List(

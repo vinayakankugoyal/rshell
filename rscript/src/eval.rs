@@ -1,10 +1,10 @@
 use std::fmt;
-use std::{cell::Cell, collections::HashMap, rc::Rc};
+use std::{cell::Cell, rc::Rc};
 
 use crate::Host;
 use crate::ast::{BinOp, Expr, UnaryOp};
 use crate::env::Env;
-use crate::value::Value;
+use crate::value::{Fields, Value};
 
 #[derive(Debug)]
 pub struct EvalError(pub String);
@@ -42,7 +42,7 @@ pub fn eval(expr: &Expr, env: &Env, host: &mut dyn Host) -> Result<Value, EvalEr
         }
 
         Expr::Record(fields) => {
-            let values: Result<HashMap<String, Value>, _> = fields
+            let values: Result<Fields, _> = fields
                 .iter()
                 .map(|(name, expr)| Ok((name.clone(), eval(expr, env, host)?)))
                 .collect();

@@ -1,9 +1,15 @@
-use std::collections::HashMap;
 use std::fmt::Display;
 use std::rc::Rc;
 
+use indexmap::IndexMap;
+
 use crate::ast::FnDef;
 use crate::env::Env;
+
+/// A record's fields, in the order they were written: `{b: 1, a: 2}` stays
+/// `b` then `a`. (A `HashMap` would give an arbitrary order, so tables would
+/// get shuffled columns and `keys()` an unpredictable list.)
+pub type Fields = IndexMap<String, Value>;
 
 #[derive(Debug, Clone)]
 pub enum Value {
@@ -11,7 +17,7 @@ pub enum Value {
     Boolean(bool),
     Str(String),
     List(Vec<Value>),
-    Record(HashMap<String, Value>),
+    Record(Fields),
     /// A function and the scope it was created in. Both are shared handles,
     /// so copying a function value is cheap.
     Fn {
@@ -52,13 +58,10 @@ impl Display for Value {
             }
             Value::Record(fields) => {
                 write!(f, "{{")?;
-                let mut keys: Vec<&String> = fields.keys().collect();
-                keys.sort();
-                for (i, key) in keys.iter().enumerate() {
+                for (i, (key, val)) in fields.iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
                     }
-                    let val = &fields[*key];
                     match val {
                         Value::Str(s) => write!(f, "{}: {}", key, quoted(s))?,
                         _ => write!(f, "{}: {}", key, val)?,

@@ -302,7 +302,7 @@ impl Shell {
             Ok(Value::HostFn(name) | Value::BuiltinFn(name)) if name == source => {
                 println!("{name} is a function, call it with {name}()");
             }
-            Ok(value) => println!("{value}"),
+            Ok(value) => println!("{}", rscript::show(&value)),
             Err(e) => eprintln!("{e}"),
         }
     }
