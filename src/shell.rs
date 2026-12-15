@@ -21,7 +21,7 @@ use nix::{
 };
 
 use crate::{
-    builtins, completion, functions,
+    builtins, completion, environment, functions,
     history::History,
     jobs::{Job, Jobs},
     parser::{self, Redirect, SimpleCommand, Var},
@@ -82,6 +82,9 @@ impl Mode {
 /// Marks a line as a command, whatever the mode. Lines typed in command mode
 /// are saved to history with it, so recalling them in script mode still works.
 const COMMAND_PREFIX: &str = "!!";
+
+/// The rscript variable holding the environment (see `environment.rs`).
+const ENV_VAR: &str = "env";
 
 /// `!-` starts a block of command lines that ends with `-!` on its own line.
 const BLOCK_START: &str = "!-";
@@ -164,10 +167,27 @@ impl Shell {
 
     /// Runs rscript source with this shell providing the host functions.
     fn eval(&mut self, source: &str) -> Result<Value, rscript::Error> {
+        // Fresh from the process every time, so changes made outside rscript
+        // (like the `path` builtin) are never overwritten by a stale copy.
+        self.script.set(ENV_VAR, environment::to_record());
+
         // `self` is lent to rscript as the host, so it can't also lend out
         // `self.script`. Cloning the `Env` is just another handle to it.
         let env = self.script.clone();
-        rscript::run_with(source, &env, self)
+        let result = rscript::run_with(source, &env, self);
+        let stored = self.store_env();
+        match (result, stored) {
+            (Ok(_), Err(e)) => Err(rscript::Error::Eval(rscript::EvalError(e))),
+            (result, _) => result,
+        }
+    }
+
+    /// Writes changes to rscript's `env` record to the process environment.
+    pub fn store_env(&self) -> Result<(), String> {
+        match self.script.get(ENV_VAR) {
+            Some(record) => environment::apply(&record),
+            None => Ok(()),
+        }
     }
 
     pub fn mode(&self) -> Mode {

@@ -94,6 +94,23 @@ its own: `cargo run -p rscript`.
 | Ctrl+C | Discard the current line |
 | Ctrl+D | Exit (on an empty line) |
 
+## Environment Variables
+
+In script mode, `env` is a record of the environment variables. Variables
+whose names end in `PATH` are lists. Change one by rebinding `env`, and
+programs you run see the change:
+
+```
+# ~/.rshellrc
+let env = env ++ {
+  EDITOR: "vim",
+  PATH: ["~/bin", "~/.cargo/bin"] ++ env.PATH    # a leading ~ is expanded
+}
+```
+
+`env` is reloaded from the real environment before each line, so changes made
+in command mode (like `path -a DIR`) show up too.
+
 ## Functions
 
 In script mode, the shell's features are rscript functions that return

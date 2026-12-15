@@ -39,6 +39,10 @@ impl Host for Shell {
     fn call(&mut self, name: &str, args: Vec<Value>) -> Result<Value, EvalError> {
         use Value::{Number, Str};
 
+        // Changes to `env` earlier in the same line must be in place before
+        // anything (like `sh`) starts a process.
+        self.store_env().map_err(EvalError)?;
+
         // Each arm matches a name *and* the shape of its arguments, so wrong
         // calls fall through to the usage error at the bottom.
         let result = match (name, args.as_slice()) {
