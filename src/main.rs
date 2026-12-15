@@ -1,6 +1,7 @@
 mod builtins;
 mod completion;
 mod editor;
+mod functions;
 mod history;
 mod jobs;
 mod parser;

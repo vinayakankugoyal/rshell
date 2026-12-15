@@ -21,7 +21,7 @@ use nix::{
 };
 
 use crate::{
-    builtins,
+    builtins, functions,
     history::History,
     jobs::{Job, Jobs},
     parser::{self, Redirect, SimpleCommand, Var},
@@ -113,13 +113,23 @@ pub enum JobOutcome {
 
 impl Shell {
     pub fn new() -> Self {
+        let script = rscript::global_env();
+        functions::register(&script);
         Self {
             history: History::new(),
             jobs: Jobs::new(),
             exit_code: None,
             mode: Mode::Script,
-            script: rscript::global_env(),
+            script,
         }
+    }
+
+    /// Runs rscript source with this shell providing the host functions.
+    fn eval(&mut self, source: &str) -> Result<Value, rscript::Error> {
+        // `self` is lent to rscript as the host, so it can't also lend out
+        // `self.script`. Cloning the `Env` is just another handle to it.
+        let env = self.script.clone();
+        rscript::run_with(source, &env, self)
     }
 
     pub fn mode(&self) -> Mode {
@@ -165,16 +175,21 @@ impl Shell {
     }
 
     fn run_script(&mut self, source: &str) {
-        match rscript::run(source, &self.script) {
+        match self.eval(source) {
             Ok(Value::Nil) => {}
+            // Typing `exit` or `jobs` alone gives the function itself. Say how
+            // to call it instead of printing `<builtin:exit>`.
+            Ok(Value::HostFn(name) | Value::BuiltinFn(name)) if name == source => {
+                println!("{name} is a function, call it with {name}()");
+            }
             Ok(value) => println!("{value}"),
             Err(e) => eprintln!("{e}"),
         }
     }
 
     fn run_command(&mut self, line: &str) {
-        // Bound first: the closure borrows `self`, which `run_pipeline` needs mutably.
-        let parsed = parser::parse(line, &|var| self.expand(var));
+        // Bound first: the closure borrows `self`, which `run_pipeline` needs too.
+        let parsed = parser::parse(line, &mut |var| self.expand(var));
         match parsed {
             Ok(pipeline) => self.run_pipeline(&pipeline),
             Err(e) => eprintln!("{e}"),
@@ -182,7 +197,7 @@ impl Shell {
     }
 
     /// Turns `$name` / `$(expr)` into command arguments.
-    fn expand(&self, var: Var) -> Result<Vec<String>, String> {
+    fn expand(&mut self, var: Var) -> Result<Vec<String>, String> {
         let value = match var {
             Var::Name(name) => match self.script.get(&name) {
                 Some(value) => value,
@@ -194,9 +209,9 @@ impl Shell {
                         .map_err(|_| format!("${name}: undefined variable"));
                 }
             },
-            Var::Expr(source) => {
-                rscript::run(&source, &self.script).map_err(|e| format!("$({source}): {e}"))?
-            }
+            Var::Expr(source) => self
+                .eval(&source)
+                .map_err(|e| format!("$({source}): {e}"))?,
         };
         match value {
             Value::List(items) => items.iter().map(to_arg).collect(),

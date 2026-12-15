@@ -57,7 +57,26 @@ commands are one `!!` away:
 | Ctrl+C | Discard the current line |
 | Ctrl+D | Exit (on an empty line) |
 
+## Functions
+
+In script mode, the shell's features are rscript functions that return
+values instead of printing text:
+
+- `cd()`, `cd(dir)` - Change directory; returns the new one
+- `cwd()` - The current directory
+- `exit()`, `exit(code)` - Exit the shell
+- `history()`, `history(count)` - Previous lines, as a list of strings
+- `jobs()` - Stopped jobs, as a list of `{id, command}` records
+- `fg()`, `fg(job_id)` - Resume a stopped job (the most recent one by default)
+- `source(file)` - Run each line of a file as if typed at the prompt
+- `which(program)` - Where `program` is on `$PATH`, or `nil`
+
+So you can write things like `map(jobs(), fn(j) -> j.command)` or
+`filter(history(20), fn(line) -> line != "ls")`.
+
 ## Builtin Commands
+
+These are for command mode (or after `!!`):
 
 - `exit [CODE]` - Exit the shell
 - `echo` - Print text to stdout

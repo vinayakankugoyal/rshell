@@ -19,6 +19,9 @@ pub enum Value {
         closure: Env,
     },
     BuiltinFn(String),
+    /// A function provided by the program embedding rscript; calling it
+    /// calls [`crate::Host::call`] with this name.
+    HostFn(String),
     Nil,
 }
 
@@ -64,7 +67,7 @@ impl Display for Value {
                 write!(f, "}}")
             }
             Value::Fn { def, .. } => write!(f, "fn({})", def.params.join(", ")),
-            Value::BuiltinFn(name) => write!(f, "<builtin:{}>", name),
+            Value::BuiltinFn(name) | Value::HostFn(name) => write!(f, "<builtin:{}>", name),
             Value::Nil => write!(f, "nil"),
         }
     }

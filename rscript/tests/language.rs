@@ -1,6 +1,6 @@
 //! Tests that run rscript source through the public API, like rshell will.
 
-use rscript::{Error, ParseError};
+use rscript::{Error, ParseError, Value};
 
 /// Runs `source` in a fresh global scope and returns the printed result.
 fn run(source: &str) -> String {
@@ -125,4 +125,42 @@ fn parse_errors_say_where() {
 fn example_file_runs() {
     let source = include_str!("../test.rsc");
     assert_eq!(run(source), "8");
+}
+
+/// Records host calls and keeps a counter, like a tiny shell would keep state.
+struct CountingHost {
+    count: f64,
+}
+
+impl rscript::Host for CountingHost {
+    fn call(&mut self, name: &str, args: Vec<Value>) -> Result<Value, rscript::EvalError> {
+        match (name, args.as_slice()) {
+            ("bump", [Value::Number(by)]) => {
+                self.count += by;
+                Ok(Value::Number(self.count))
+            }
+            _ => Err(rscript::EvalError(format!("{name}: bad call"))),
+        }
+    }
+}
+
+#[test]
+fn host_functions_reach_the_host_even_through_builtins() {
+    let env = rscript::global_env();
+    env.set("bump", Value::HostFn("bump".to_string()));
+    let mut host = CountingHost { count: 0.0 };
+
+    let result = rscript::run_with("map([1, 2, 3], fn(n) -> bump(n))", &env, &mut host);
+    assert_eq!(result.unwrap().to_string(), "[1, 3, 6]");
+    assert_eq!(host.count, 6.0);
+}
+
+#[test]
+fn host_functions_without_a_host_are_errors() {
+    let env = rscript::global_env();
+    env.set("bump", Value::HostFn("bump".to_string()));
+    assert_eq!(
+        rscript::run("bump(1)", &env).unwrap_err().to_string(),
+        "error: bump: not available here"
+    );
 }

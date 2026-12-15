@@ -39,9 +39,9 @@ pub enum Var {
 ///
 /// The parser doesn't know how variables work; the shell passes this in. That
 /// keeps the parser independent of rscript, and easy to test.
-pub type Expander<'a> = dyn Fn(Var) -> Result<Vec<String>, String> + 'a;
+pub type Expander<'a> = dyn FnMut(Var) -> Result<Vec<String>, String> + 'a;
 
-pub fn parse(input: &str, expand: &Expander) -> Result<Pipeline, String> {
+pub fn parse(input: &str, expand: &mut Expander) -> Result<Pipeline, String> {
     let mut pipeline = Vec::new();
     let mut current = SimpleCommand::default();
     let mut chars = input.chars().peekable();
@@ -99,7 +99,7 @@ fn is_word_boundary(c: char) -> bool {
 }
 
 /// Parses `>file`, `>> file`, etc. Expects the next char to be `>`.
-fn parse_redirect(chars: &mut Peekable<Chars>, expand: &Expander) -> Result<Redirect, String> {
+fn parse_redirect(chars: &mut Peekable<Chars>, expand: &mut Expander) -> Result<Redirect, String> {
     chars.next(); // the '>'
     let append = chars.next_if_eq(&'>').is_some();
     skip_whitespace(chars);
@@ -125,7 +125,7 @@ struct Word {
 }
 
 /// Reads one word, handling quotes, escapes and `$`, and stops at whitespace, `|` or `>`.
-fn read_word(chars: &mut Peekable<Chars>, expand: &Expander) -> Result<Word, String> {
+fn read_word(chars: &mut Peekable<Chars>, expand: &mut Expander) -> Result<Word, String> {
     if let Some(args) = read_whole_word_var(chars, expand)? {
         return Ok(Word { args, quoted: true });
     }
@@ -195,7 +195,7 @@ fn read_word(chars: &mut Peekable<Chars>, expand: &Expander) -> Result<Word, Str
 /// returns all of its arguments. Otherwise consumes nothing.
 fn read_whole_word_var(
     chars: &mut Peekable<Chars>,
-    expand: &Expander,
+    expand: &mut Expander,
 ) -> Result<Option<Vec<String>>, String> {
     if chars.peek() != Some(&'$') {
         return Ok(None);
@@ -219,7 +219,7 @@ fn read_whole_word_var(
 fn push_var(
     text: &mut String,
     chars: &mut Peekable<Chars>,
-    expand: &Expander,
+    expand: &mut Expander,
 ) -> Result<(), String> {
     let Some(var) = read_var(chars)? else {
         text.push('$');
@@ -283,7 +283,7 @@ mod tests {
 
     /// Parses with a few fixed variables, standing in for rscript.
     fn parse(input: &str) -> Result<Pipeline, String> {
-        super::parse(input, &|var| match var {
+        super::parse(input, &mut |var| match var {
             Var::Name(name) if name == "dir" => Ok(vec!["src".into()]),
             Var::Name(name) if name == "files" => Ok(vec!["a b".into(), "c".into()]),
             Var::Name(name) if name == "none" => Ok(vec![]),

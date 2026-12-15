@@ -66,6 +66,10 @@ impl History {
         }
     }
 
+    pub fn entries(&self) -> &[String] {
+        &self.entries
+    }
+
     /// Writes the last `n` entries (or all of them), numbered like bash does.
     pub fn show(&self, n: Option<usize>, out: &mut dyn Write) -> io::Result<()> {
         let start = n.map_or(0, |n| self.entries.len().saturating_sub(n));

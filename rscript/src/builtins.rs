@@ -1,6 +1,7 @@
 use std::io::{self, Write};
 use std::process::Command;
 
+use crate::Host;
 use crate::env::Env;
 use crate::eval::{EvalError, call_function, type_name};
 use crate::value::Value;
@@ -32,7 +33,7 @@ pub fn register(env: &Env) {
 }
 
 /// Dispatch a builtin call by name.
-pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, EvalError> {
+pub fn call_builtin(name: &str, args: Vec<Value>, host: &mut dyn Host) -> Result<Value, EvalError> {
     match name {
         // I/O
         "print" => {
@@ -114,7 +115,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, EvalError> {
                     let func = &args[1];
                     let results: Result<Vec<Value>, _> = items
                         .iter()
-                        .map(|item| call_function(func, vec![item.clone()]))
+                        .map(|item| call_function(func, vec![item.clone()], host))
                         .collect();
                     Ok(Value::List(results?))
                 }
@@ -130,7 +131,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, EvalError> {
                     let func = &args[1];
                     let mut results = Vec::new();
                     for item in items {
-                        let keep = call_function(func, vec![item.clone()])?;
+                        let keep = call_function(func, vec![item.clone()], host)?;
                         if matches!(keep, Value::Boolean(true)) {
                             results.push(item.clone());
                         }
@@ -150,7 +151,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, EvalError> {
                     let func = &args[2];
                     let mut acc = init.clone();
                     for item in items {
-                        acc = call_function(func, vec![acc, item.clone()])?;
+                        acc = call_function(func, vec![acc, item.clone()], host)?;
                     }
                     Ok(acc)
                 }

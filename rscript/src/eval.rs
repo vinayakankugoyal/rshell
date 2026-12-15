@@ -1,6 +1,7 @@
 use std::fmt;
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
+use crate::Host;
 use crate::ast::{BinOp, Expr, UnaryOp};
 use crate::env::Env;
 use crate::value::Value;
@@ -16,29 +17,34 @@ impl fmt::Display for EvalError {
 
 /// Evaluates top-level statements directly in `env`, so their `let`s stay
 /// defined afterwards (e.g. between REPL lines). Returns the last value.
-pub fn eval_program(statements: &[Expr], env: &Env) -> Result<Value, EvalError> {
+pub fn eval_program(
+    statements: &[Expr],
+    env: &Env,
+    host: &mut dyn Host,
+) -> Result<Value, EvalError> {
     let mut result = Value::Nil;
     for statement in statements {
-        result = eval(statement, env)?;
+        result = eval(statement, env, host)?;
     }
     Ok(result)
 }
 
-pub fn eval(expr: &Expr, env: &Env) -> Result<Value, EvalError> {
+pub fn eval(expr: &Expr, env: &Env, host: &mut dyn Host) -> Result<Value, EvalError> {
     match expr {
         Expr::Number(n) => Ok(Value::Number(*n)),
         Expr::Boolean(b) => Ok(Value::Boolean(*b)),
         Expr::Str(s) => Ok(Value::Str(s.clone())),
 
         Expr::List(items) => {
-            let values: Result<Vec<Value>, _> = items.iter().map(|item| eval(item, env)).collect();
+            let values: Result<Vec<Value>, _> =
+                items.iter().map(|item| eval(item, env, host)).collect();
             Ok(Value::List(values?))
         }
 
         Expr::Record(fields) => {
             let values: Result<HashMap<String, Value>, _> = fields
                 .iter()
-                .map(|(name, expr)| Ok((name.clone(), eval(expr, env)?)))
+                .map(|(name, expr)| Ok((name.clone(), eval(expr, env, host)?)))
                 .collect();
             Ok(Value::Record(values?))
         }
@@ -48,7 +54,7 @@ pub fn eval(expr: &Expr, env: &Env) -> Result<Value, EvalError> {
             .ok_or_else(|| EvalError(format!("undefined variable: {}", name))),
 
         Expr::Let(name, value_expr) => {
-            let value = eval(value_expr, env)?;
+            let value = eval(value_expr, env, host)?;
             env.set(name, value);
             Ok(Value::Nil)
         }
@@ -62,52 +68,53 @@ pub fn eval(expr: &Expr, env: &Env) -> Result<Value, EvalError> {
         }),
 
         Expr::Call(func_expr, arg_exprs) => {
-            let func = eval(func_expr, env)?;
-            let args: Result<Vec<Value>, _> = arg_exprs.iter().map(|arg| eval(arg, env)).collect();
+            let func = eval(func_expr, env, host)?;
+            let args: Result<Vec<Value>, _> =
+                arg_exprs.iter().map(|arg| eval(arg, env, host)).collect();
             let args = args?;
-            call_function(&func, args)
+            call_function(&func, args, host)
         }
 
         Expr::Binary(left, op, right) => {
             // Short-circuit for and/or
             if matches!(op, BinOp::And) {
-                let left_val = eval(left, env)?;
+                let left_val = eval(left, env, host)?;
                 return if is_truthy(&left_val) {
-                    eval(right, env)
+                    eval(right, env, host)
                 } else {
                     Ok(left_val)
                 };
             }
             if matches!(op, BinOp::Or) {
-                let left_val = eval(left, env)?;
+                let left_val = eval(left, env, host)?;
                 return if is_truthy(&left_val) {
                     Ok(left_val)
                 } else {
-                    eval(right, env)
+                    eval(right, env, host)
                 };
             }
 
-            let left_val = eval(left, env)?;
-            let right_val = eval(right, env)?;
+            let left_val = eval(left, env, host)?;
+            let right_val = eval(right, env, host)?;
             eval_binary(op, &left_val, &right_val)
         }
 
         Expr::Unary(op, expr) => {
-            let val = eval(expr, env)?;
+            let val = eval(expr, env, host)?;
             eval_unary(op, &val)
         }
 
         Expr::If(cond, then_expr, else_expr) => {
-            let cond_val = eval(cond, env)?;
+            let cond_val = eval(cond, env, host)?;
             if is_truthy(&cond_val) {
-                eval(then_expr, env)
+                eval(then_expr, env, host)
             } else {
-                eval(else_expr, env)
+                eval(else_expr, env, host)
             }
         }
 
         Expr::FieldAccess(expr, field) => {
-            let val = eval(expr, env)?;
+            let val = eval(expr, env, host)?;
             match val {
                 Value::Record(fields) => fields
                     .get(field)
@@ -118,8 +125,8 @@ pub fn eval(expr: &Expr, env: &Env) -> Result<Value, EvalError> {
         }
 
         Expr::Index(expr, index_expr) => {
-            let val = eval(expr, env)?;
-            let index = eval(index_expr, env)?;
+            let val = eval(expr, env, host)?;
+            let index = eval(index_expr, env, host)?;
             match (&val, &index) {
                 (Value::List(items), Value::Number(n)) => {
                     let i = *n as usize;
@@ -137,7 +144,7 @@ pub fn eval(expr: &Expr, env: &Env) -> Result<Value, EvalError> {
         }
 
         // A block gets its own scope, so its `let`s don't leak out.
-        Expr::Block(exprs) => eval_program(exprs, &env.extend()),
+        Expr::Block(exprs) => eval_program(exprs, &env.extend(), host),
     }
 }
 
@@ -181,7 +188,11 @@ impl Drop for CallDepthGuard {
     }
 }
 
-pub fn call_function(func: &Value, args: Vec<Value>) -> Result<Value, EvalError> {
+pub fn call_function(
+    func: &Value,
+    args: Vec<Value>,
+    host: &mut dyn Host,
+) -> Result<Value, EvalError> {
     match func {
         Value::Fn { def, closure } => {
             if args.len() != def.params.len() {
@@ -196,9 +207,12 @@ pub fn call_function(func: &Value, args: Vec<Value>) -> Result<Value, EvalError>
             for (param, arg) in def.params.iter().zip(args) {
                 call_env.set(param, arg);
             }
-            stacker::maybe_grow(STACK_RED_ZONE, STACK_SEGMENT, || eval(&def.body, &call_env))
+            stacker::maybe_grow(STACK_RED_ZONE, STACK_SEGMENT, || {
+                eval(&def.body, &call_env, host)
+            })
         }
-        Value::BuiltinFn(name) => crate::builtins::call_builtin(name, args),
+        Value::BuiltinFn(name) => crate::builtins::call_builtin(name, args, host),
+        Value::HostFn(name) => host.call(name, args),
         _ => Err(EvalError(format!("'{}' is not a function", func))),
     }
 }
@@ -296,7 +310,7 @@ pub fn type_name(val: &Value) -> &'static str {
         Value::List(_) => "list",
         Value::Record(_) => "record",
         Value::Fn { .. } => "function",
-        Value::BuiltinFn(_) => "function",
+        Value::BuiltinFn(_) | Value::HostFn(_) => "function",
         Value::Nil => "nil",
     }
 }

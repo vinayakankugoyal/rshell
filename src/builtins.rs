@@ -103,24 +103,37 @@ impl Shell {
             },
             _ => return writeln!(err, "usage: fg [JOB]"),
         };
+        if let Err(e) = self.resume_job(id, out) {
+            writeln!(err, "{e}")?;
+        }
+        Ok(())
+    }
+
+    /// Resumes job `id` (or the most recent one) in the foreground, after
+    /// writing its command to `out`. Shared by the `fg` builtin and `fg()`.
+    pub fn resume_job(&mut self, id: Option<usize>, out: &mut dyn Write) -> Result<(), String> {
         let Some(mut job) = self.jobs.take(id) else {
-            return writeln!(err, "fg: no such job");
+            return Err("fg: no such job".to_string());
         };
 
-        writeln!(out, "{}", job.command)?;
-        out.flush()?; // Show it now, not after the job finishes.
+        // Flush to show it now, not after the job finishes.
+        let shown = writeln!(out, "{}", job.command).and_then(|()| out.flush());
+        if let Err(e) = shown {
+            self.jobs.restore(job);
+            return Err(format!("fg: {}", error_message(&e)));
+        }
 
         match shell::resume(&job) {
             Ok(JobOutcome::Stopped(pids)) => {
                 job.pids = pids;
                 report_stopped(job.id, &job.command);
                 self.jobs.restore(job);
+                Ok(())
             }
-            Ok(_) => {}
+            Ok(_) => Ok(()),
             // E.g. the job was killed by something else while stopped.
-            Err(e) => writeln!(err, "fg: {}", error_message(&e))?,
+            Err(e) => Err(format!("fg: {}", error_message(&e))),
         }
-        Ok(())
     }
 
     fn history(
@@ -145,15 +158,24 @@ impl Shell {
 }
 
 fn cd(args: &[&str], err: &mut dyn Write) -> io::Result<()> {
-    let target = match args {
-        [] => match env::var("HOME") {
-            Ok(home) => home,
-            Err(_) => return writeln!(err, "cd: HOME not set"),
-        },
-        [dir] => dir.to_string(),
-        _ => return writeln!(err, "cd: too many arguments"),
+    let result = match args {
+        [] => change_dir(None),
+        [dir] => change_dir(Some(dir)),
+        _ => Err("cd: too many arguments".to_string()),
     };
-    report_file_error(err, "cd", &target, env::set_current_dir(&target))
+    if let Err(e) = result {
+        writeln!(err, "{e}")?;
+    }
+    Ok(())
+}
+
+/// Changes to `dir`, or to `$HOME` if `None`. Shared by `cd` and `cd()`.
+pub fn change_dir(dir: Option<&str>) -> Result<(), String> {
+    let target = match dir {
+        Some(dir) => dir.to_string(),
+        None => env::var("HOME").map_err(|_| "cd: HOME not set".to_string())?,
+    };
+    env::set_current_dir(&target).map_err(|e| format!("cd: {target}: {}", error_message(&e)))
 }
 
 fn type_(args: &[&str], out: &mut dyn Write) -> io::Result<()> {
