@@ -604,7 +604,7 @@ fn parse_record(input: &str) -> Res<'_, Expr> {
 }
 
 fn parse_record_field(input: &str) -> Res<'_, (String, Expr)> {
-    let (input, name) = parse_name(input)?;
+    let (input, name) = expect("a field name", parse_name)(input)?;
     let (input, _) = ws(input)?;
     let (input, _) = token(":")(input)?;
     let (input, value) = parse_expr(input)?;

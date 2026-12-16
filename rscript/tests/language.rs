@@ -440,6 +440,7 @@ fn input_that_stops_partway_is_incomplete() {
         "xs |>",
         "let",
         "1 + # a comment, then the line ends",
+        "let r = {x: 1,", // Found by the property tests.
     ] {
         assert!(is_incomplete(source), "{source:?} should be incomplete");
     }

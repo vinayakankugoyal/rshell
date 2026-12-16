@@ -77,7 +77,7 @@ impl Display for Value {
 }
 
 /// `s` written as an rscript string literal, the way you'd type it.
-fn quoted(s: &str) -> String {
+pub(crate) fn quoted(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {

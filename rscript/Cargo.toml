@@ -15,3 +15,6 @@ path = "src/main.rs"
 indexmap = "2.15.0"
 nom = "8.0.0"
 stacker = "0.1.25"
+
+[dev-dependencies]
+proptest = "1.12.0"
