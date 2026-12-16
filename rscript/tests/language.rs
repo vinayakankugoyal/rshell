@@ -54,6 +54,60 @@ fn runaway_recursion_is_an_error_not_a_crash() {
     assert_eq!(result.unwrap().to_string(), "1");
 }
 
+/// Each way of nesting: `(((1)))`, `[[[1]]]`, `1 + 1 + 1`, `---1`,
+/// `f()()()` and `x |> f |> f`, `levels` deep.
+fn nested(levels: usize) -> Vec<(&'static str, String)> {
+    let n = levels;
+    vec![
+        ("parens", format!("{}1{}", "(".repeat(n), ")".repeat(n))),
+        ("lists", format!("len({}1{})", "[".repeat(n), "]".repeat(n))),
+        ("chain", format!("1{}", " + 1".repeat(n))),
+        ("unary", format!("{}1", "-".repeat(n))),
+        (
+            "calls",
+            format!("let f = fn() -> f; f{}; 1", "()".repeat(n)),
+        ),
+        (
+            "pipes",
+            format!("let f = fn(x) -> x; 1{}", " |> f".repeat(n)),
+        ),
+    ]
+}
+
+#[test]
+fn deep_nesting_works_up_to_the_limit() {
+    // Runs on a test thread, whose stack is a quarter the size of the main
+    // thread's: the parser and evaluator grow their stacks when they need to.
+    for (shape, source) in nested(rscript::parser::MAX_NESTING - 10) {
+        let result = run(&source);
+        assert!(!result.contains("error"), "{shape}: {result}");
+    }
+}
+
+#[test]
+fn deeper_nesting_is_an_error_not_a_crash() {
+    for (shape, source) in nested(100_000) {
+        let result = run(&source);
+        assert!(
+            result.contains("expected less nesting (1000 levels at most)"),
+            "{shape}: {}",
+            result.lines().next().unwrap_or_default()
+        );
+    }
+    // The nesting count was unwound, so parsing works normally afterwards.
+    assert_eq!(run("((1))"), "1");
+}
+
+#[test]
+fn range_refuses_to_make_huge_lists() {
+    assert_eq!(run("len(range(1000000))"), "1000000");
+    assert_eq!(
+        run("range(10000000000)"),
+        "error: range: too many numbers (at most 1000000)"
+    );
+    assert_eq!(run("range(-5, 5)"), "[-5, -4, -3, -2, -1, 0, 1, 2, 3, 4]");
+}
+
 #[test]
 fn blocks_evaluate_to_their_last_statement() {
     assert_eq!(run("{ let x = 1; let y = x + 1; x + y }"), "3");

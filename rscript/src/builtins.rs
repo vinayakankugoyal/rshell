@@ -6,6 +6,9 @@ use crate::eval::{EvalError, call_function, is_truthy, type_name, values_equal};
 use crate::value::{Fields, Value};
 use crate::{Doc, Host};
 
+/// The most numbers `range` makes at once (about 60 MB of values).
+const MAX_RANGE: i64 = 1_000_000;
+
 /// Every builtin function, and what `help()` says about it.
 pub const BUILTINS: &[Doc] = &[
     Doc::new("print", "print(value)", "Print a value, without a newline"),
@@ -388,6 +391,13 @@ pub fn call_builtin(name: &str, args: Vec<Value>, host: &mut dyn Host) -> Result
                 _ => return Err(usage(name)),
             };
             let (start, end) = (start.ceil() as i64, end.ceil() as i64);
+            // `range(10000000000)` would need hundreds of gigabytes, and
+            // running out of memory aborts the process (and rshell with it).
+            if end.saturating_sub(start) > MAX_RANGE {
+                return Err(EvalError(format!(
+                    "range: too many numbers (at most {MAX_RANGE})"
+                )));
+            }
             Ok(Value::List(
                 (start..end).map(|n| Value::Number(n as f64)).collect(),
             ))

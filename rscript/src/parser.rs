@@ -7,7 +7,11 @@
 //! a record or a block?), but those never get as far as the real mistake, so
 //! the furthest failure is almost always the one worth reporting.
 
-use std::{cell::RefCell, fmt, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    fmt,
+    rc::Rc,
+};
 
 use nom::{
     IResult, Parser,
@@ -114,6 +118,50 @@ fn keyword<'a>(word: &'static str) -> impl FnMut(&'a str) -> Res<'a, &'a str> {
 /// A plain parse failure at `input`. What it means is recorded separately.
 fn error(input: &str) -> nom::Err<Error<&str>> {
     nom::Err::Error(Error::new(input, ErrorKind::Verify))
+}
+
+// ---------------------------------------------------------------------------
+// Nesting
+// ---------------------------------------------------------------------------
+
+/// How deeply expressions may nest. Everything that works on a parsed program
+/// (evaluating, showing, even freeing it) recurses once per level, and
+/// running out of stack would crash the whole process: rshell included.
+/// Chains count as nesting too: `1 + 2 + 3` is `(1 + 2) + 3`, two levels.
+pub const MAX_NESTING: usize = 1000;
+
+/// If less than this much stack is left when parsing one more level, continue
+/// on a new `STACK_SEGMENT` from the heap (each level takes several frames).
+const STACK_RED_ZONE: usize = 128 * 1024;
+const STACK_SEGMENT: usize = 2 * 1024 * 1024;
+
+thread_local! {
+    static NESTING: Cell<usize> = const { Cell::new(0) };
+}
+
+/// One level of nesting, counted while it's alive (`Drop` undoes the count).
+struct Nested;
+
+/// Enters one more level of nesting at `input`, unless that's too deep. Too
+/// deep is a `Failure`, which stops the whole parse at once: no alternative
+/// could parse it either, and trying them all would take a long time.
+fn nest(input: &str) -> Result<Nested, nom::Err<Error<&str>>> {
+    if NESTING.get() >= MAX_NESTING {
+        // The reason to report, wherever other failures got to.
+        FURTHEST.set(Furthest {
+            remaining: Some(input.len()),
+            expected: vec![format!("less nesting ({MAX_NESTING} levels at most)")],
+        });
+        return Err(nom::Err::Failure(Error::new(input, ErrorKind::TooLarge)));
+    }
+    NESTING.set(NESTING.get() + 1);
+    Ok(Nested)
+}
+
+impl Drop for Nested {
+    fn drop(&mut self) {
+        NESTING.set(NESTING.get() - 1);
+    }
 }
 
 /// Optional whitespace.
@@ -396,7 +444,9 @@ fn comma(input: &str) -> Res<'_, char> {
 /// `xs |> filter(keep) |> map(show)` is `map(filter(xs, keep), show)`.
 fn parse_pipe(input: &str) -> Res<'_, Expr> {
     let (mut input, mut left) = parse_or(input)?;
+    let mut chain = Vec::new(); // Each `|>` nests one deeper.
     while let Ok((rest, _)) = delimited(ws, tag("|>"), ws).parse(input) {
+        chain.push(nest(rest)?);
         let (rest, right) = parse_or(rest)?;
         left = match right {
             Expr::Call(func, mut args) => {
@@ -419,6 +469,7 @@ fn binary<'a>(
     operators: &[(&'static str, BinOp)],
 ) -> Res<'a, Expr> {
     let (mut input, mut left) = operand(input)?;
+    let mut chain = Vec::new(); // Each operand after the first nests one deeper.
     'operators: loop {
         let (after_ws, _) = ws(input)?;
         for (text, op) in operators {
@@ -429,6 +480,7 @@ fn binary<'a>(
             if text.starts_with(is_name_char) && rest.starts_with(is_name_char) {
                 continue;
             }
+            chain.push(nest(rest)?);
             let (rest, right) = operand(rest)?;
             left = Expr::Binary(Box::new(left), op.clone(), Box::new(right));
             input = rest;
@@ -477,23 +529,32 @@ fn parse_multiplication(input: &str) -> Res<'_, Expr> {
 /// `-x` and `!x`.
 fn parse_unary(input: &str) -> Res<'_, Expr> {
     let (input, _) = ws(input)?;
-    if let Some(rest) = input.strip_prefix('!') {
-        let (rest, expr) = parse_unary(rest)?;
-        return Ok((rest, Expr::Unary(UnaryOp::Not, Box::new(expr))));
-    }
-    if let Some(rest) = input.strip_prefix('-')
-        && !rest.starts_with(char::is_whitespace)
-    {
-        let (rest, expr) = parse_unary(rest)?;
-        return Ok((rest, Expr::Unary(UnaryOp::Neg, Box::new(expr))));
-    }
-    parse_postfix(input)
+    // Every level of brackets comes back through here, so this is where the
+    // stack would run out.
+    let _nested = nest(input)?;
+    stacker::maybe_grow(STACK_RED_ZONE, STACK_SEGMENT, || {
+        if let Some(rest) = input.strip_prefix('!') {
+            let (rest, expr) = parse_unary(rest)?;
+            return Ok((rest, Expr::Unary(UnaryOp::Not, Box::new(expr))));
+        }
+        if let Some(rest) = input.strip_prefix('-')
+            && !rest.starts_with(char::is_whitespace)
+        {
+            let (rest, expr) = parse_unary(rest)?;
+            return Ok((rest, Expr::Unary(UnaryOp::Neg, Box::new(expr))));
+        }
+        parse_postfix(input)
+    })
 }
 
 /// What can follow a value: calls `f(x)`, fields `r.name`, indexes `xs[0]`.
 fn parse_postfix(input: &str) -> Res<'_, Expr> {
     let (mut input, mut expr) = parse_atom(input)?;
+    let mut chain = Vec::new(); // Each call, field or index nests one deeper.
     loop {
+        if input.starts_with(['(', '.', '[']) {
+            chain.push(nest(input)?);
+        }
         if let Some(rest) = input.strip_prefix('(') {
             let (rest, args) = separated_list0(comma, delimited(ws, parse_expr, ws)).parse(rest)?;
             let (rest, _) = token(")")(rest)?;

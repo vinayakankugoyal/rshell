@@ -30,6 +30,12 @@ pub fn eval_program(
 }
 
 pub fn eval(expr: &Expr, env: &Env, host: &mut dyn Host) -> Result<Value, EvalError> {
+    // Evaluating recurses once per level of the expression, and once more per
+    // call (see `STACK_RED_ZONE`).
+    stacker::maybe_grow(STACK_RED_ZONE, STACK_SEGMENT, || eval_expr(expr, env, host))
+}
+
+fn eval_expr(expr: &Expr, env: &Env, host: &mut dyn Host) -> Result<Value, EvalError> {
     match expr {
         Expr::Number(n) => Ok(Value::Number(*n)),
         Expr::Boolean(b) => Ok(Value::Boolean(*b)),
@@ -155,10 +161,11 @@ pub fn eval(expr: &Expr, env: &Env, host: &mut dyn Host) -> Result<Value, EvalEr
 /// (see `STACK_RED_ZONE`).
 const MAX_CALL_DEPTH: usize = 10_000;
 
-/// Each rscript call uses several (big) Rust stack frames, and running out of
-/// stack aborts the whole process; Rust can't catch it, and inside rshell it
-/// would kill the shell. So before each call, if less than this much stack is
-/// left, `stacker` continues on a fresh `STACK_SEGMENT` allocated on the heap.
+/// Each nested expression and each rscript call uses several (big) Rust stack
+/// frames, and running out of stack aborts the whole process; Rust can't
+/// catch it, and inside rshell it would kill the shell. So before evaluating
+/// anything, if less than this much stack is left, `stacker` continues on a
+/// fresh `STACK_SEGMENT` allocated on the heap.
 const STACK_RED_ZONE: usize = 256 * 1024;
 const STACK_SEGMENT: usize = 4 * 1024 * 1024;
 
@@ -209,9 +216,7 @@ pub fn call_function(
             for (param, arg) in def.params.iter().zip(args) {
                 call_env.set(param, arg);
             }
-            stacker::maybe_grow(STACK_RED_ZONE, STACK_SEGMENT, || {
-                eval(&def.body, &call_env, host)
-            })
+            eval(&def.body, &call_env, host)
         }
         Value::BuiltinFn(name) => crate::builtins::call_builtin(name, args, host),
         Value::HostFn(name) => host.call(name, args),
