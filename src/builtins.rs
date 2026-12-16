@@ -64,26 +64,7 @@ impl Shell {
     pub fn source_file(&mut self, path: &Path) -> io::Result<()> {
         let contents = fs::read_to_string(path)?;
         let mode = self.mode();
-        let mut text = String::new();
-        for line in contents.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
-            text.push_str(line);
-            text.push('\n');
-            if self.needs_more(&text) {
-                continue;
-            }
-            self.run_line(&std::mem::take(&mut text));
-            if self.exit_code.is_some() {
-                break;
-            }
-        }
-        // Unfinished at the end of the file: run it anyway, to get its error.
-        if !text.is_empty() && self.exit_code.is_none() {
-            self.run_line(&text);
-        }
+        self.run_source(&contents);
         self.set_mode(mode);
         Ok(())
     }

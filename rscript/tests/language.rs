@@ -347,31 +347,43 @@ fn range_counts_up_to_but_not_including_the_end() {
 }
 
 #[test]
-fn scan_finds_what_is_left_open() {
-    use rscript::{Scan, scan};
-    assert_eq!(
-        scan("f(1, [2"),
-        Scan {
-            open_brackets: 2,
-            open_string: None
-        }
-    );
-    assert_eq!(
-        scan("f(\"a(b"),
-        Scan {
-            open_brackets: 1,
-            open_string: Some(3)
-        }
-    );
-    assert!(
-        !scan("\"a\\\"b\"").is_incomplete(),
-        "an escaped quote doesn't end the string"
-    );
-    assert!(
-        !scan("x # (comment").is_incomplete(),
-        "brackets in comments don't count"
-    );
-    assert!(scan("let f = fn() -> {").is_incomplete());
+fn input_that_stops_partway_is_incomplete() {
+    use rscript::is_incomplete;
+    for source in [
+        "f(1, [2",
+        "\"a(b",
+        "let f = fn() -> {",
+        "let greet = fn(name) ->",
+        "let x =",
+        "1 +",
+        "if x then",
+        "if x then 1 else",
+        "xs |>",
+        "let",
+        "1 + # a comment, then the line ends",
+    ] {
+        assert!(is_incomplete(source), "{source:?} should be incomplete");
+    }
+    for source in [
+        "",
+        "f(1, [2])",
+        "\"a\\\"b\"",   // An escaped quote doesn't end the string.
+        "x # (comment", // Neither do brackets in comments open anything.
+        "(1 + ) + (2",  // A mistake before the end is an error now...
+        "let 5 = ",     // ...however the input ends.
+        "1 +\n  2",
+    ] {
+        assert!(!is_incomplete(source), "{source:?} shouldn't be incomplete");
+    }
+}
+
+#[test]
+fn open_string_finds_an_unclosed_string() {
+    use rscript::open_string;
+    assert_eq!(open_string("f(\"a(b"), Some(3));
+    assert_eq!(open_string("f(\"a\\\"b"), Some(3)); // Escaped quote.
+    assert_eq!(open_string("f(\"a\")"), None);
+    assert_eq!(open_string("x # \"comment"), None);
 }
 
 #[test]

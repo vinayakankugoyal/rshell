@@ -8,6 +8,7 @@ use std::{
     mem,
     os::unix::process::CommandExt,
     process::{Child, ChildStdout, Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
     thread,
 };
 
@@ -42,7 +43,21 @@ const SHELL_IGNORED_SIGNALS: [Signal; 5] = [
     Signal::SIGTTOU,
 ];
 
-pub fn ignore_job_control_signals() -> nix::Result<()> {
+/// Whether this shell does job control: runs each pipeline in its own process
+/// group, hands it the terminal, and can suspend it with Ctrl+Z. Only an
+/// interactive shell does. A script just runs its commands in its own process
+/// group, so Ctrl+C stops the whole script, like with other shells.
+///
+/// It's process-wide (like signal handlers), so a static rather than a field.
+static JOB_CONTROL: AtomicBool = AtomicBool::new(false);
+
+fn job_control() -> bool {
+    JOB_CONTROL.load(Ordering::Relaxed)
+}
+
+/// Turns on job control, for an interactive shell (see [`JOB_CONTROL`]).
+pub fn enable_job_control() -> nix::Result<()> {
+    JOB_CONTROL.store(true, Ordering::Relaxed);
     for sig in SHELL_IGNORED_SIGNALS {
         // SAFETY: `SigIgn` doesn't install any handler code, so nothing can run
         // in signal context.
@@ -152,6 +167,14 @@ const fn killed_by(signal: Signal) -> i32 {
     128 + signal as i32
 }
 
+/// The status of a command stopped with Ctrl+Z, the same way: 148.
+const SUSPENDED: i32 = killed_by(Signal::SIGTSTP);
+
+/// A command's exit status, from what `run_command` returns.
+fn status(outcome: Option<i32>) -> i32 {
+    outcome.unwrap_or(SUSPENDED)
+}
+
 impl Shell {
     pub fn new() -> Self {
         let script = rscript::global_env();
@@ -214,14 +237,15 @@ impl Shell {
     }
 
     /// Whether `text` is unfinished, so the next line should be added to it:
-    /// a `!-` block without its `-!`, or rscript with unclosed brackets.
+    /// a `!-` block without its `-!`, or rscript that stops partway, like
+    /// `[1,` or `fn(x) ->`.
     pub fn needs_more(&self, text: &str) -> bool {
         if let Some(block) = parse_block(text) {
             return !block.closed;
         }
         let is_script = self.mode == Mode::Script && !text.trim().starts_with(COMMAND_PREFIX);
-        // Unclosed brackets or strings: rscript knows its own syntax best.
-        is_script && rscript::scan(text).is_incomplete()
+        // rscript knows its own syntax best.
+        is_script && rscript::is_incomplete(text)
     }
 
     /// How `text` is saved to history: what it would take to run it the same
@@ -253,48 +277,86 @@ impl Shell {
     /// - `!-`, then command lines, then `-!` runs each command in turn,
     ///   stopping at the first one that fails
     /// - anything else runs as rscript or as a command, depending on the mode
-    pub fn run_line(&mut self, text: &str) {
+    ///
+    /// Returns its exit status: a command's own, 0 for rscript that ran and 1
+    /// for rscript that failed.
+    pub fn run_line(&mut self, text: &str) -> i32 {
         let line = text.trim();
         if let Some(block) = parse_block(line) {
-            self.run_block(&block);
+            self.run_block(&block)
         } else if line == COMMAND_PREFIX {
             self.set_mode(self.mode.toggled());
+            0
         } else if let Some(command) = line.strip_prefix(COMMAND_PREFIX) {
-            self.run_command(command);
+            status(self.run_command(command))
         } else {
             match self.mode {
                 Mode::Script => self.run_script(line),
-                Mode::Command => {
-                    self.run_command(line);
-                }
+                Mode::Command => status(self.run_command(line)),
             }
         }
     }
 
-    fn run_block(&mut self, block: &Block) {
+    /// Runs `text` (a file, or `rshell -c`'s argument) as if typed at the
+    /// prompt, one complete piece of input at a time. Blank lines and lines
+    /// starting with `#` (including a `#!` first line) are skipped. Returns the
+    /// exit status of the last thing that ran.
+    pub fn run_source(&mut self, text: &str) -> i32 {
+        let mut status = 0;
+        let mut input = String::new();
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            input.push_str(line);
+            input.push('\n');
+            if self.needs_more(&input) {
+                continue;
+            }
+            status = self.run_line(&mem::take(&mut input));
+            if self.exit_code.is_some() {
+                return status;
+            }
+        }
+        // Unfinished at the end: run it anyway, to get its error.
+        if !input.is_empty() {
+            status = self.run_line(&input);
+        }
+        status
+    }
+
+    /// Makes `args` (the arguments a script was run with) an rscript list.
+    pub fn set_args(&self, args: &[String]) {
+        let args = args.iter().cloned().map(Value::Str).collect();
+        self.script.set("args", Value::List(args));
+    }
+
+    fn run_block(&mut self, block: &Block) -> i32 {
         if !block.closed {
             eprintln!("{BLOCK_START}: missing {BLOCK_END} at the end of the block");
-            return;
+            return 2; // A syntax error.
         }
         for command in &block.commands {
             match self.run_command(command) {
                 Some(0) => {}
                 Some(status) => {
                     eprintln!("{BLOCK_START}: stopped, `{command}` failed with status {status}");
-                    return;
+                    return status;
                 }
                 None => {
                     eprintln!("{BLOCK_START}: stopped, `{command}` was suspended");
-                    return;
+                    return SUSPENDED;
                 }
             }
             if self.exit_code.is_some() {
-                return;
+                break;
             }
         }
+        0
     }
 
-    fn run_script(&mut self, source: &str) {
+    fn run_script(&mut self, source: &str) -> i32 {
         match self.eval(source) {
             Ok(Value::Nil) => {}
             // Typing `exit` or `jobs` alone gives the function itself. Say how
@@ -303,8 +365,12 @@ impl Shell {
                 println!("{name} is a function, call it with {name}()");
             }
             Ok(value) => println!("{}", rscript::show(&value)),
-            Err(e) => eprintln!("{e}"),
+            Err(e) => {
+                eprintln!("{e}");
+                return 1;
+            }
         }
+        0
     }
 
     /// Runs a command line; returns its exit status, or `None` if it was
@@ -582,8 +648,12 @@ fn spawn(
     let name = &cmd.argv[0];
     let mut command = Command::new(name);
     command.args(&cmd.argv[1..]);
-    // 0 means "make a new group whose id is my own pid".
-    command.process_group(pgid.map_or(0, Pid::as_raw));
+    if job_control() {
+        // 0 means "make a new group whose id is my own pid".
+        command.process_group(pgid.map_or(0, Pid::as_raw));
+        // SAFETY: see `restore_default_signals`.
+        unsafe { command.pre_exec(restore_default_signals) };
+    }
 
     let mut bytes_for_stdin = None;
     match input {
@@ -624,9 +694,6 @@ fn spawn(
         }
     }
 
-    // SAFETY: see `restore_default_signals`.
-    unsafe { command.pre_exec(restore_default_signals) };
-
     // The statuses other shells use: 127 "not found", 126 "can't run it".
     let mut child = command.spawn().map_err(|e| match e.kind() {
         io::ErrorKind::NotFound if !name.contains('/') => Failure {
@@ -666,8 +733,11 @@ fn open_redirect(redirect: &Redirect) -> Result<File, String> {
 /// Makes `pgid` the terminal's foreground process group: the one that gets
 /// Ctrl+C/Ctrl+Z and is allowed to read from the terminal.
 fn give_terminal_to(pgid: Pid) {
-    // Fails harmlessly when stdin isn't a terminal (e.g. `rshell < script`).
-    let _ = tcsetpgrp(io::stdin(), pgid);
+    // Without job control the terminal isn't ours to give: a script run in
+    // the background would otherwise take it from the shell that started it.
+    if job_control() {
+        let _ = tcsetpgrp(io::stdin(), pgid);
+    }
 }
 
 /// Runs the process group `pgid` in the foreground until all of `pids` exit,
@@ -693,7 +763,7 @@ fn run_in_foreground(pgid: Pid, pids: &[Pid]) -> JobOutcome {
     }
     give_terminal_to(getpgrp());
 
-    if interrupted {
+    if interrupted && job_control() {
         println!(); // Move past the "^C" the terminal echoed.
     }
     outcome
@@ -720,8 +790,10 @@ enum ProcessOutcome {
 }
 
 fn wait_for(pid: Pid) -> ProcessOutcome {
+    // WUNTRACED: also return when it's stopped (Ctrl+Z), not just when it ends.
+    let flags = job_control().then_some(WaitPidFlag::WUNTRACED);
     loop {
-        match waitpid(pid, Some(WaitPidFlag::WUNTRACED)) {
+        match waitpid(pid, flags) {
             Ok(WaitStatus::Stopped(..)) => return ProcessOutcome::Stopped,
             Ok(WaitStatus::Exited(_, status)) => return ProcessOutcome::Exited(status),
             Ok(WaitStatus::Signaled(_, Signal::SIGINT, _)) => return ProcessOutcome::Interrupted,

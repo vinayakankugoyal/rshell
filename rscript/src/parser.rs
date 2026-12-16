@@ -13,7 +13,7 @@ use nom::{
     IResult, Parser,
     branch::alt,
     bytes::complete::{tag, take_while1},
-    character::complete::{char, digit1, multispace0, multispace1},
+    character::complete::{char, digit1, multispace0},
     error::{Error, ErrorKind},
     multi::separated_list0,
     sequence::delimited,
@@ -199,44 +199,36 @@ fn one_of(items: &[String]) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Scanning without parsing
+// Unfinished input
 // ---------------------------------------------------------------------------
 
-/// What's still open at the end of some source text. Lets a REPL tell that
-/// input continues on the next line, and an editor that the cursor is in a
-/// string, without each guessing at rscript's syntax.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Scan {
-    /// How many more `(`, `[` and `{` there are than closing ones.
-    pub open_brackets: i32,
-    /// If the text ends inside a string: the byte offset just after its `"`.
-    pub open_string: Option<usize>,
+/// Whether `source` is unfinished: it can't be parsed, but only because it
+/// ended too soon (an unclosed bracket or string, or a trailing `->`, `=`,
+/// `+`, `then`, ...). A REPL uses this to read another line instead of
+/// reporting an error. A mistake before the end is an error right away.
+pub fn is_incomplete(source: &str) -> bool {
+    matches!(parse(source), Err(ParseError { found: None, .. }))
 }
 
-impl Scan {
-    pub fn is_incomplete(&self) -> bool {
-        self.open_brackets > 0 || self.open_string.is_some()
-    }
-}
-
-/// Scans `source` for unclosed brackets and strings, skipping comments and
-/// escapes like `\"`.
-pub fn scan(source: &str) -> Scan {
-    let mut scan = Scan::default();
+/// If `source` ends inside a string: the byte offset just after its opening
+/// `"`. Comments and escapes like `\"` are taken into account. An editor uses
+/// this to complete paths inside strings.
+pub fn open_string(source: &str) -> Option<usize> {
+    let mut open = None;
     let mut chars = source.char_indices();
     while let Some((i, c)) = chars.next() {
-        if scan.open_string.is_some() {
+        if open.is_some() {
             match c {
                 '\\' => {
                     chars.next(); // Whatever is escaped can't end the string.
                 }
-                '"' => scan.open_string = None,
+                '"' => open = None,
                 _ => {}
             }
             continue;
         }
         match c {
-            '"' => scan.open_string = Some(i + 1),
+            '"' => open = Some(i + 1),
             '#' => {
                 // Skip the comment, up to (not including) the newline.
                 for (_, c) in chars.by_ref() {
@@ -245,12 +237,10 @@ pub fn scan(source: &str) -> Scan {
                     }
                 }
             }
-            '(' | '[' | '{' => scan.open_brackets += 1,
-            ')' | ']' | '}' => scan.open_brackets -= 1,
             _ => {}
         }
     }
-    scan
+    open
 }
 
 /// Multi-line source as one line that means the same thing, for saving in a
@@ -260,7 +250,7 @@ pub fn to_one_line(source: &str) -> String {
     let mut joined = String::new();
     for (i, line) in blank_comments(source).lines().enumerate() {
         if i > 0 {
-            if scan(&joined).open_string.is_some() {
+            if open_string(&joined).is_some() {
                 joined.push_str("\\n");
                 joined.push_str(line); // Spaces inside a string are part of it.
                 continue;
@@ -336,7 +326,7 @@ fn parse_statement(input: &str) -> Res<'_, Expr> {
 /// `let name = expr`
 fn parse_let(input: &str) -> Res<'_, Expr> {
     let (input, _) = keyword("let")(input)?;
-    let (input, _) = multispace1(input)?;
+    let (input, _) = ws(input)?; // `keyword` already made sure `let` ends there.
     let (input, name) = expect("a name", parse_name)(input)?;
     let (input, _) = ws(input)?;
     let (input, _) = token("=")(input)?;

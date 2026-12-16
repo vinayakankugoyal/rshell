@@ -10,7 +10,7 @@ use std::fmt;
 
 pub use env::Env;
 pub use eval::EvalError;
-pub use parser::{ParseError, Scan, scan, to_one_line};
+pub use parser::{ParseError, is_incomplete, open_string, to_one_line};
 pub use table::{show, table};
 pub use value::{Fields, Value};
 

@@ -36,8 +36,9 @@ commands are one `!!` away:
     ...  cargo test
     ...  -!
   ```
-- rscript can span lines too: input with unclosed `(`, `[` or `{` continues
-  on the next line. Ctrl+C throws away the whole unfinished input.
+- rscript can span lines too: input that stops partway, like `[1,` or
+  `let sq = fn(n) ->`, continues on the next line. Ctrl+C throws away the
+  whole unfinished input.
 - `~/.rshellrc` works the same way, so it can define multi-line functions,
   run blocks, and use `!!`.
 - Command-mode lines are saved to history as `!! cmd`, so they run the same
@@ -80,6 +81,37 @@ editor.rs      file  12673  rs   false   src/editor.rs
 parser.rs      file  14566  rs   false   src/parser.rs
 shell.rs       file  27447  rs   false   src/shell.rs
 ```
+
+## Scripts and `-c`
+
+```bash
+rshell greet.rsh ann bo         # run an rscript file; `args` is ["ann", "bo"]
+rshell < greet.rsh              # the same, read from stdin
+rshell -c 'git status'          # run command lines, like sh -c
+```
+
+Files run as rscript, just as if typed at the prompt, so `!!` lines and `!-`
+blocks work in them too. A `#!/usr/bin/env rshell` first line makes a file
+executable on its own:
+
+```
+#!/usr/bin/env rshell
+let greet = fn(name) ->
+  "hello, " ++ name
+
+map(args, greet)
+!! echo done
+```
+
+`-c` is different: it runs **command lines**, because that's what other
+programs send to your `$SHELL` (`ssh host ls`, scp, rsync, git over ssh,
+editors running a command). Start the text with a `!!` line to switch it to
+rscript. As with `sh -c`, the argument after the commands is a name for the
+script, and the rest are its `args`.
+
+rshell exits with the status of the last thing it ran (or the one given to
+`exit`). A command's status is its own. rscript's status is 0, or 1 if it
+failed. Scripts don't read `~/.rshellrc`, save history, or do job control.
 
 ## Features
 

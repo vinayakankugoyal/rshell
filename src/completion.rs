@@ -45,7 +45,7 @@ pub fn complete(line: &str, context: &Context) -> Completion {
 
     // Inside a string, it's probably a path, as in `files("sr`, or a command
     // line, as in `sh("cat sr`: complete the last word as a path.
-    if let Some(string_start) = rscript::scan(line).open_string {
+    if let Some(string_start) = rscript::open_string(line) {
         let in_string = &line[string_start..];
         let word = in_string.rsplit(char::is_whitespace).next().unwrap_or("");
         let mut completion = complete_path_word(word, false);
