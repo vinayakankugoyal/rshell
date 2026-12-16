@@ -6,7 +6,7 @@
 
 use std::{env, fs, io, path::Path};
 
-use rscript::{Env, EvalError, Host, Value};
+use rscript::{Doc, Env, EvalError, Host, Value};
 
 use crate::{
     builtins::change_dir,
@@ -14,24 +14,57 @@ use crate::{
     shell::{Shell, error_message},
 };
 
-/// Each function, and how to call it (shown when it's called wrongly).
-const FUNCTIONS: &[(&str, &str)] = &[
-    ("cd", "cd() or cd(dir)"),
-    ("cwd", "cwd()"),
-    ("exit", "exit() or exit(code)"),
-    ("fg", "fg() or fg(job_id)"),
-    ("files", "files() or files(dir)"),
-    ("history", "history() or history(count)"),
-    ("jobs", "jobs()"),
-    ("sh", "sh(command_line)"),
-    ("source", "source(file)"),
-    ("which", "which(program)"),
+/// Each function: how to call it (shown when it's called wrongly) and what
+/// it does (shown by `help()`).
+pub const FUNCTIONS: &[Doc] = &[
+    Doc::new(
+        "cd",
+        "cd() or cd(dir)",
+        "Change directory (home if none given)",
+    ),
+    Doc::new("cwd", "cwd()", "The current directory"),
+    Doc::new(
+        "exit",
+        "exit() or exit(code)",
+        "Exit rshell (status 0 if none given)",
+    ),
+    Doc::new(
+        "fg",
+        "fg() or fg(job_id)",
+        "Resume a stopped job (latest if none)",
+    ),
+    Doc::new(
+        "files",
+        "files() or files(dir)",
+        "Records for each file in dir (or .)",
+    ),
+    Doc::new(
+        "history",
+        "history() or history(count)",
+        "History lines, or the last count",
+    ),
+    Doc::new("jobs", "jobs()", "Stopped jobs, as {id, command} records"),
+    Doc::new(
+        "sh",
+        "sh(command_line)",
+        "Run a command, capture out/err/status",
+    ),
+    Doc::new(
+        "source",
+        "source(file)",
+        "Run a file as if typed at the prompt",
+    ),
+    Doc::new(
+        "which",
+        "which(program)",
+        "Where a program is on PATH, or nil",
+    ),
 ];
 
 /// Defines the functions in rscript's global scope.
 pub fn register(env: &Env) {
-    for (name, _) in FUNCTIONS {
-        env.set(*name, Value::HostFn(name.to_string()));
+    for function in FUNCTIONS {
+        env.set(function.name, Value::HostFn(function.name.to_string()));
     }
 }
 
@@ -111,14 +144,18 @@ impl Host for Shell {
             ),
 
             _ => {
-                let usage = FUNCTIONS.iter().find(|(n, _)| *n == name);
-                Err(match usage {
-                    Some((_, usage)) => format!("usage: {usage}"),
+                let function = FUNCTIONS.iter().find(|f| f.name == name);
+                Err(match function {
+                    Some(function) => format!("usage: {}", function.usage),
                     None => format!("{name}: no such function"),
                 })
             }
         };
         result.map_err(EvalError)
+    }
+
+    fn docs(&self) -> &[Doc] {
+        FUNCTIONS
     }
 }
 

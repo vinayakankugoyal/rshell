@@ -1,49 +1,131 @@
 use std::io::{self, Write};
 use std::process::Command;
 
-use crate::Host;
 use crate::env::Env;
 use crate::eval::{EvalError, call_function, is_truthy, type_name, values_equal};
-use crate::value::Value;
+use crate::value::{Fields, Value};
+use crate::{Doc, Host};
+
+/// Every builtin function, and what `help()` says about it.
+pub const BUILTINS: &[Doc] = &[
+    Doc::new("print", "print(value)", "Print a value, without a newline"),
+    Doc::new("println", "println(value)", "Print a value and a newline"),
+    Doc::new(
+        "input",
+        "input() or input(prompt)",
+        "Read a line typed by the user",
+    ),
+    Doc::new("len", "len(value)", "Length of a list, string or record"),
+    Doc::new("head", "head(list)", "The first item of a list"),
+    Doc::new("tail", "tail(list)", "Every item but the first"),
+    Doc::new(
+        "push",
+        "push(list, item)",
+        "A copy of the list with item at the end",
+    ),
+    Doc::new("map", "map(list, f)", "A list of f(item) for each item"),
+    Doc::new(
+        "filter",
+        "filter(list, f)",
+        "The items where f(item) is true",
+    ),
+    Doc::new(
+        "reduce",
+        "reduce(list, init, f)",
+        "Combine items: f(f(init, a), b), ...",
+    ),
+    Doc::new("keys", "keys(record)", "A record's field names, in order"),
+    Doc::new("values", "values(record)", "A record's values, in order"),
+    Doc::new("has", "has(record, name)", "Whether a record has a field"),
+    Doc::new("lines", "lines(string)", "Split a string into its lines"),
+    Doc::new(
+        "split",
+        "split(string, separator)",
+        "Split a string at each separator",
+    ),
+    Doc::new(
+        "join",
+        "join(list, separator)",
+        "Join items into one string",
+    ),
+    Doc::new("trim", "trim(string)", "Remove whitespace from both ends"),
+    Doc::new(
+        "contains",
+        "contains(string_or_list, x)",
+        "Whether x is a substring or an item",
+    ),
+    Doc::new(
+        "starts_with",
+        "starts_with(string, prefix)",
+        "Whether a string starts with prefix",
+    ),
+    Doc::new(
+        "ends_with",
+        "ends_with(string, suffix)",
+        "Whether a string ends with suffix",
+    ),
+    Doc::new(
+        "replace",
+        "replace(string, from, to)",
+        "Replace every from with to",
+    ),
+    Doc::new(
+        "range",
+        "range(end) or range(start, end)",
+        "Numbers from start (or 0) to end - 1",
+    ),
+    Doc::new(
+        "type_of",
+        "type_of(value)",
+        "A value's type, like \"number\"",
+    ),
+    Doc::new(
+        "to_string",
+        "to_string(value)",
+        "A value as a string, as it prints",
+    ),
+    Doc::new(
+        "to_number",
+        "to_number(value)",
+        "Parse a string (or bool) as a number",
+    ),
+    Doc::new(
+        "exec",
+        "exec(program, args...)",
+        "Run a program, return its output",
+    ),
+    Doc::new(
+        "help",
+        "help() or help(name)",
+        "What each function does, or just one",
+    ),
+];
 
 /// Register all builtin functions into the given environment.
 pub fn register(env: &Env) {
-    let names = [
-        "print",
-        "println",
-        "input",
-        "len",
-        "head",
-        "tail",
-        "push",
-        "map",
-        "filter",
-        "reduce",
-        "keys",
-        "values",
-        "has",
-        "lines",
-        "split",
-        "join",
-        "trim",
-        "contains",
-        "starts_with",
-        "ends_with",
-        "replace",
-        "range",
-        "type_of",
-        "to_string",
-        "to_number",
-        "exec",
-    ];
-    for name in names {
-        env.set(name, Value::BuiltinFn(name.to_string()));
+    for builtin in BUILTINS {
+        env.set(builtin.name, Value::BuiltinFn(builtin.name.to_string()));
     }
 }
 
 /// Dispatch a builtin call by name.
 pub fn call_builtin(name: &str, args: Vec<Value>, host: &mut dyn Host) -> Result<Value, EvalError> {
     match name {
+        "help" => {
+            // The builtins and the host's functions, alphabetically.
+            let mut docs: Vec<Doc> = BUILTINS.iter().chain(host.docs()).copied().collect();
+            docs.sort_by_key(|doc| doc.name);
+            match args.as_slice() {
+                [] => Ok(Value::List(docs.iter().map(doc_record).collect())),
+                // `help("map")`, or `help(map)` with the function itself.
+                [Value::Str(wanted) | Value::BuiltinFn(wanted) | Value::HostFn(wanted)] => docs
+                    .iter()
+                    .find(|doc| doc.name == wanted)
+                    .map(doc_record)
+                    .ok_or_else(|| EvalError(format!("help: no function named {wanted}"))),
+                _ => Err(usage(name)),
+            }
+        }
         // I/O
         "print" => {
             check_arity(name, &args, 1)?;
@@ -238,7 +320,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>, host: &mut dyn Host) -> Result
             [Value::Str(s), Value::Str(sep)] if !sep.is_empty() => {
                 Ok(strings(s.split(sep.as_str())))
             }
-            _ => Err(usage("split(string, separator)")),
+            _ => Err(usage(name)),
         },
         "join" => match args.as_slice() {
             [Value::List(items), Value::Str(sep)] => {
@@ -252,34 +334,34 @@ pub fn call_builtin(name: &str, args: Vec<Value>, host: &mut dyn Host) -> Result
                     .collect();
                 Ok(Value::Str(parts.join(sep)))
             }
-            _ => Err(usage("join(list, separator)")),
+            _ => Err(usage(name)),
         },
         "trim" => match args.as_slice() {
             [Value::Str(s)] => Ok(Value::Str(s.trim().to_string())),
-            _ => Err(usage("trim(string)")),
+            _ => Err(usage(name)),
         },
         "contains" => match args.as_slice() {
             [Value::Str(s), Value::Str(part)] => Ok(Value::Boolean(s.contains(part.as_str()))),
             [Value::List(items), item] => {
                 Ok(Value::Boolean(items.iter().any(|x| values_equal(x, item))))
             }
-            _ => Err(usage("contains(string, substring) or contains(list, item)")),
+            _ => Err(usage(name)),
         },
         "starts_with" => match args.as_slice() {
             [Value::Str(s), Value::Str(prefix)] => {
                 Ok(Value::Boolean(s.starts_with(prefix.as_str())))
             }
-            _ => Err(usage("starts_with(string, prefix)")),
+            _ => Err(usage(name)),
         },
         "ends_with" => match args.as_slice() {
             [Value::Str(s), Value::Str(suffix)] => Ok(Value::Boolean(s.ends_with(suffix.as_str()))),
-            _ => Err(usage("ends_with(string, suffix)")),
+            _ => Err(usage(name)),
         },
         "replace" => match args.as_slice() {
             [Value::Str(s), Value::Str(from), Value::Str(to)] if !from.is_empty() => {
                 Ok(Value::Str(s.replace(from.as_str(), to)))
             }
-            _ => Err(usage("replace(string, from, to)")),
+            _ => Err(usage(name)),
         },
 
         // `range(3)` is `[0, 1, 2]`; `range(2, 5)` is `[2, 3, 4]`.
@@ -287,7 +369,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>, host: &mut dyn Host) -> Result
             let (start, end) = match args.as_slice() {
                 [Value::Number(end)] => (0.0, *end),
                 [Value::Number(start), Value::Number(end)] => (*start, *end),
-                _ => return Err(usage("range(end) or range(start, end)")),
+                _ => return Err(usage(name)),
             };
             let (start, end) = (start.ceil() as i64, end.ceil() as i64);
             Ok(Value::List(
@@ -330,8 +412,25 @@ fn check_arity(name: &str, args: &[Value], expected: usize) -> Result<(), EvalEr
     }
 }
 
-fn usage(call: &str) -> EvalError {
-    EvalError(format!("usage: {call}"))
+/// The error for calling builtin `name` wrongly: how to call it.
+fn usage(name: &str) -> EvalError {
+    match BUILTINS.iter().find(|doc| doc.name == name) {
+        Some(doc) => EvalError(format!("usage: {}", doc.usage)),
+        None => EvalError(format!("{name}: called wrongly")),
+    }
+}
+
+/// `{name, usage, description}`, as `help` shows it.
+fn doc_record(doc: &Doc) -> Value {
+    let fields: Fields = [
+        ("name", doc.name),
+        ("usage", doc.usage),
+        ("description", doc.description),
+    ]
+    .into_iter()
+    .map(|(field, text)| (field.to_string(), Value::Str(text.to_string())))
+    .collect();
+    Value::Record(fields)
 }
 
 fn strings<'a>(items: impl Iterator<Item = &'a str>) -> Value {

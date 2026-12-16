@@ -160,7 +160,9 @@ in command mode (like `path -a DIR`) show up too.
 ## Functions
 
 In script mode, the shell's features are rscript functions that return
-values instead of printing text:
+values instead of printing text. `help()` lists them all, along with
+rscript's own functions, as a table you can filter like any other list;
+`help("map")` (or `help(map)`) shows just one.
 
 - `cd()`, `cd(dir)` - Change directory; returns the new one
 - `cwd()` - The current directory

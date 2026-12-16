@@ -110,6 +110,20 @@ fn stdin_scripts_have_no_args() {
 }
 
 #[test]
+fn help_shows_rscript_and_rshell_functions_whole() {
+    let (out, err, status) = run(&[], "help()");
+    assert_eq!((err.as_str(), status), ("", 0));
+    assert!(out.contains("files() or files(dir)"), "{out}");
+    assert!(out.contains("map(list, f)"), "{out}");
+    assert!(
+        !out.contains('…'),
+        "help() table cuts something off:\n{out}"
+    );
+    // Calling one wrongly shows the same usage.
+    assert_eq!(run(&[], "cd(1)").1, "error: usage: cd() or cd(dir)\n");
+}
+
+#[test]
 fn rscript_errors_fail_with_status_1() {
     let (out, err, status) = run(&[], "1 + 1\nfib(1 +)\n");
     assert_eq!(out, "2\n");

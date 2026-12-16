@@ -8,6 +8,7 @@ pub mod value;
 
 use std::fmt;
 
+pub use builtins::BUILTINS;
 pub use env::Env;
 pub use eval::EvalError;
 pub use parser::{ParseError, is_incomplete, open_string, to_one_line};
@@ -37,6 +38,32 @@ impl fmt::Display for Error {
 /// host can change its own state without any shared ownership.
 pub trait Host {
     fn call(&mut self, name: &str, args: Vec<Value>) -> Result<Value, EvalError>;
+
+    /// What `help()` says about the host's functions.
+    fn docs(&self) -> &[Doc] {
+        &[]
+    }
+}
+
+/// What a function does, for `help()` and for usage errors.
+#[derive(Debug, Clone, Copy)]
+pub struct Doc {
+    pub name: &'static str,
+    /// How to call it, like `split(string, separator)`.
+    pub usage: &'static str,
+    /// One short sentence. Short enough (like `usage`) that `help()`'s table
+    /// shows it whole.
+    pub description: &'static str,
+}
+
+impl Doc {
+    pub const fn new(name: &'static str, usage: &'static str, description: &'static str) -> Self {
+        Self {
+            name,
+            usage,
+            description,
+        }
+    }
 }
 
 /// For running rscript on its own: there are no host functions.

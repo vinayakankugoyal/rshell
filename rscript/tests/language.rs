@@ -249,6 +249,74 @@ fn host_functions_reach_the_host_even_through_builtins() {
 }
 
 #[test]
+fn help_lists_every_builtin_whole() {
+    let env = rscript::global_env();
+    let help = rscript::run("help()", &env).unwrap();
+    let rscript::Value::List(entries) = &help else {
+        panic!("help() should be a list, got {help}");
+    };
+    assert_eq!(entries.len(), rscript::BUILTINS.len());
+    for doc in rscript::BUILTINS {
+        assert!(
+            env.get(doc.name).is_some(),
+            "{} has docs but isn't defined",
+            doc.name
+        );
+    }
+    // The table shows every usage and description without cutting it short.
+    let table = rscript::table(&help).unwrap();
+    assert!(
+        !table.contains('…'),
+        "help() table cuts something off:\n{table}"
+    );
+    assert!(table.starts_with("name"), "{table}");
+}
+
+#[test]
+fn help_finds_one_function_by_name_or_value() {
+    let expected = "{name: \"map\", usage: \"map(list, f)\", \
+                    description: \"A list of f(item) for each item\"}";
+    assert_eq!(run("help(\"map\")"), expected);
+    assert_eq!(run("help(map)"), expected);
+    assert_eq!(run("help(\"nope\")"), "error: help: no function named nope");
+    assert_eq!(run("help(1)"), "error: usage: help() or help(name)");
+}
+
+#[test]
+fn help_includes_the_hosts_functions_in_order() {
+    struct DocHost;
+    impl rscript::Host for DocHost {
+        fn call(&mut self, _: &str, _: Vec<Value>) -> Result<Value, rscript::EvalError> {
+            unreachable!()
+        }
+        fn docs(&self) -> &[rscript::Doc] {
+            const DOCS: &[rscript::Doc] = &[rscript::Doc::new("cd", "cd(dir)", "Change directory")];
+            DOCS
+        }
+    }
+    let env = rscript::global_env();
+    let names = rscript::run_with("map(help(), fn(f) -> f.name)", &env, &mut DocHost).unwrap();
+    let rscript::Value::List(names) = names else {
+        panic!("expected a list");
+    };
+    let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+    assert!(names.contains(&"cd".to_string()), "{names:?}");
+    assert!(names.is_sorted(), "{names:?}");
+}
+
+#[test]
+fn usage_errors_come_from_the_docs() {
+    assert_eq!(
+        run("split(\"a\")"),
+        "error: usage: split(string, separator)"
+    );
+    assert_eq!(
+        run("contains(1, 2)"),
+        "error: usage: contains(string_or_list, x)"
+    );
+}
+
+#[test]
 fn host_functions_without_a_host_are_errors() {
     let env = rscript::global_env();
     env.set("bump", Value::HostFn("bump".to_string()));
