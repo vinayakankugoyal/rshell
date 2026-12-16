@@ -371,6 +371,17 @@ fn negative_indexes_count_from_the_end() {
 }
 
 #[test]
+fn each_calls_f_for_every_item_and_returns_nil() {
+    let env = rscript::global_env();
+    env.set("bump", Value::HostFn("bump".to_string()));
+    let mut host = CountingHost { count: 0.0 };
+    let result = rscript::run_with("[1, 2, 3] |> each(bump)", &env, &mut host);
+    assert_eq!(result.unwrap().to_string(), "nil");
+    assert_eq!(host.count, 6.0);
+    assert_eq!(run("each(1, println)"), "error: usage: each(list, f)");
+}
+
+#[test]
 fn filter_uses_the_same_truthiness_as_if() {
     assert_eq!(run("filter([0, 1, 2], fn(n) -> n)"), "[1, 2]");
     assert_eq!(run("filter([\"\", \"a\", \"\"], fn(s) -> s)"), "[\"a\"]");

@@ -25,6 +25,11 @@ pub const BUILTINS: &[Doc] = &[
     ),
     Doc::new("map", "map(list, f)", "A list of f(item) for each item"),
     Doc::new(
+        "each",
+        "each(list, f)",
+        "Call f(item) for each item, like print",
+    ),
+    Doc::new(
         "filter",
         "filter(list, f)",
         "The items where f(item) is true",
@@ -200,6 +205,17 @@ pub fn call_builtin(name: &str, args: Vec<Value>, host: &mut dyn Host) -> Result
                 )),
             }
         }
+        // Like `map`, but for what `f` does rather than what it returns (like
+        // printing), so there's no list of results to show.
+        "each" => match args.as_slice() {
+            [Value::List(items), func] => {
+                for item in items {
+                    call_function(func, vec![item.clone()], host)?;
+                }
+                Ok(Value::Nil)
+            }
+            _ => Err(usage(name)),
+        },
         "map" => {
             check_arity(name, &args, 2)?;
             match &args[0] {
