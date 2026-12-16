@@ -58,15 +58,13 @@ let area = fn(w, h) -> {                     # blocks: local lets, last value wi
   sq / 2
 }
 range(10) |> filter(fn(n) -> n % 2) |> map(fn(n) -> n * n)   # x |> f(a) is f(x, a)
+["a", "b"] |> each(println)                  # each is map for side effects: returns nil
 user ++ {langs: 3}                           # ++ joins lists and strings, merges records
 "tab\there, quote \" and newline\n"          # escapes
 ```
 
-Separate statements with `;`. Builtins: `print`, `println`, `input`, `len`,
-`head`, `tail`, `push`, `map`, `filter`, `reduce`, `keys`, `values`, `has`,
-`lines`, `split`, `join`, `trim`, `contains`, `starts_with`, `ends_with`,
-`replace`, `range`, `type_of`, `to_string`, `to_number`. rscript also runs on
-its own: `cargo run -p rscript`.
+Separate statements with `;`. `help()` lists every function with how to call
+it and what it does. rscript also runs on its own: `cargo run -p rscript`.
 
 Records keep their fields in the order written. At the prompt, a list of
 records is shown as a table, with columns in that order:
