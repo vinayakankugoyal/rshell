@@ -251,6 +251,18 @@ cargo clippy --workspace --all-targets    # lints
 cargo fmt --all --check                   # formatting
 ```
 
+`rscript/tests/properties.rs` holds property tests: they generate random
+programs and check what must hold for every one (showing code and parsing it
+back gives the same code, joining lines keeps the meaning, nothing panics).
+They run 256 programs each by default; for a deeper search:
+
+```bash
+PROPTEST_CASES=100000 cargo test --release -p rscript --test properties
+```
+
+A failure is shrunk to the smallest program that still fails, and saved under
+`rscript/tests/` so it's tried first on every later run. Commit those files.
+
 ## Installing as Your Shell
 
 `install.sh` builds a release binary, copies it to `/usr/local/bin` and adds it
